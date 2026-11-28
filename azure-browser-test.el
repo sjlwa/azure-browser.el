@@ -18,6 +18,49 @@ Commands:
     logout : Log out to remove access to Azure subscriptions.
 ")
 
+(defconst azure-test--command-help
+  "
+Command
+    az vm create : Create an Azure Virtual Machine.
+        For an end-to-end tutorial, see https://learn.microsoft.com/azure/virtual-
+        machines/linux/quick-create-cli.
+
+Arguments
+    --name -n                                          [Required] : Name of the virtual
+                                                                    machine.
+    --accept-term                                                 : Accept the license
+                                                                    agreement and privacy
+                                                                    statement.
+    --count                                             [Preview] : Number of virtual
+                                                                    machines to create.
+
+Authentication Arguments
+    --admin-password                                              : Password for the VM
+                                                                    if authentication
+                                                                    type is 'Password'.
+
+Global Arguments
+    --output -o                                                   : Output format.
+                                                                    Allowed values: json.
+
+Examples
+    Create a default Ubuntu2204 VM with automatic SSH authentication.
+        az vm create -n MyVm -g MyResourceGroup --image Ubuntu2204
+
+
+    Create a default RedHat VM with automatic SSH authentication using an image URN.
+        az vm create -n MyVm -g MyResourceGroup --image RedHat:RHEL:7-RAW:7.4.2018010506
+")
+
+(defconst azure-test--examples-multiline
+  "
+Examples
+    Create a storage account 'mystorageaccount' in resource group 'MyResourceGroup' in the West US
+    region with locally redundant storage.
+        az storage account create -n mystorageaccount -g MyResourceGroup -l westus --sku
+        Standard_LRS
+")
+
 (defmacro azure-test--with-killed-buffers (buffers &rest body)
   "Run BODY then kill each buffer name in BUFFERS."
   (declare (indent 1))
@@ -104,6 +147,124 @@ Commands:
     (should-not (plist-get parsed :groups))
     (should-not (plist-get parsed :subgroups))
     (should-not (plist-get parsed :commands))))
+
+
+;;;; Command details parser (phase 2)
+
+(ert-deftest azure-browser-test-parse-command-help-command ()
+  "Parse the command name, full name and multiline description."
+  (let ((parsed (azure--parse-command-help azure-test--command-help)))
+    (should (equal (plist-get parsed :name) "create"))
+    (should (equal (plist-get parsed :full-name) "az vm create"))
+    (should (equal (plist-get parsed :description)
+                   (concat "Create an Azure Virtual Machine. "
+                           "For an end-to-end tutorial, see "
+                           "https://learn.microsoft.com/azure/virtual-"
+                           "machines/linux/quick-create-cli.")))))
+
+(ert-deftest azure-browser-test-parse-command-help-argument-sections ()
+  "Detect argument categories dynamically, preserving their order."
+  (let ((parsed (azure--parse-command-help azure-test--command-help)))
+    (should (equal (mapcar (lambda (section)
+                             (plist-get section :section))
+                           (plist-get parsed :arguments))
+                   '("Arguments"
+                     "Authentication Arguments"
+                     "Global Arguments")))))
+
+(ert-deftest azure-browser-test-parse-command-help-argument-entries ()
+  "Parse argument names, tags and multiline descriptions."
+  (let* ((parsed (azure--parse-command-help azure-test--command-help))
+         (entries (plist-get (car (plist-get parsed :arguments)) :entries)))
+    (should (equal (nth 0 entries)
+                   '(:name "--name -n"
+                     :tags ("Required")
+                     :description "Name of the virtual machine.")))
+    (should (equal (nth 1 entries)
+                   '(:name "--accept-term"
+                     :tags nil
+                     :description
+                     "Accept the license agreement and privacy statement.")))
+    (should (equal (nth 2 entries)
+                   '(:name "--count"
+                     :tags ("Preview")
+                     :description "Number of virtual machines to create.")))))
+
+(ert-deftest azure-browser-test-parse-command-help-examples ()
+  "Parse multiple examples with titles and commands."
+  (let ((examples (plist-get (azure--parse-command-help azure-test--command-help)
+                             :examples)))
+    (should (equal examples
+                   '((:title "Create a default Ubuntu2204 VM with automatic SSH authentication."
+                      :command "az vm create -n MyVm -g MyResourceGroup --image Ubuntu2204")
+                     (:title "Create a default RedHat VM with automatic SSH authentication using an image URN."
+                      :command "az vm create -n MyVm -g MyResourceGroup --image RedHat:RHEL:7-RAW:7.4.2018010506"))))))
+
+(ert-deftest azure-browser-test-parse-command-help-multiline-example ()
+  "Join wrapped example titles and commands."
+  (let ((examples (plist-get (azure--parse-command-help
+                              azure-test--examples-multiline)
+                             :examples)))
+    (should (equal examples
+                   '((:title
+                      "Create a storage account 'mystorageaccount' in resource group 'MyResourceGroup' in the West US region with locally redundant storage."
+                      :command
+                      "az storage account create -n mystorageaccount -g MyResourceGroup -l westus --sku Standard_LRS"))))))
+
+(ert-deftest azure-browser-test-parse-command-help-missing-sections ()
+  "Missing argument categories and examples yield nil."
+  (let ((parsed (azure--parse-command-help
+                 "\nCommand\n    az vm show : Get the details of a VM.\n")))
+    (should (equal (plist-get parsed :name) "show"))
+    (should (equal (plist-get parsed :description) "Get the details of a VM."))
+    (should-not (plist-get parsed :arguments))
+    (should-not (plist-get parsed :examples))))
+
+(ert-deftest azure-browser-test-parse-command-help-ignores-unknown-headings ()
+  "Ignore non-argument headings such as extension warnings."
+  (let ((parsed (azure--parse-command-help
+                 (concat "WARNING: The behavior of this command has been altered.\n"
+                         "Command\n"
+                         "    az storage account create : Create a storage account.\n"
+                         "\n"
+                         "Arguments\n"
+                         "    --name : The account name.\n"))))
+    (should (equal (plist-get parsed :name) "create"))
+    (should (equal (mapcar (lambda (section)
+                             (plist-get section :section))
+                           (plist-get parsed :arguments))
+                   '("Arguments")))))
+
+(ert-deftest azure-browser-test-parse-command-help-example-backslash ()
+  "Remove line-continuation backslashes from example commands."
+  (let ((parsed (azure--parse-command-help
+                 (concat "Examples\n"
+                         "    A command.\n"
+                         "        az vm create --subnet subnet1 \\\n"
+                         "        --availability-set Foo\n"))))
+    (should (equal (plist-get parsed :examples)
+                   '((:title "A command."
+                      :command
+                      "az vm create --subnet subnet1 --availability-set Foo"))))))
+
+(ert-deftest azure-browser-test-get-command-details ()
+  "Fetch and parse command help through the CLI layer."
+  (let (captured)
+    (cl-letf (((symbol-function 'azure--get-help)
+               (lambda (command)
+                 (setq captured command)
+                 azure-test--command-help)))
+      (let ((parsed (azure-get-command-details "vm   create")))
+        (should (equal captured '("vm" "create")))
+        (should (equal (plist-get parsed :full-name) "az vm create"))))))
+
+(ert-deftest azure-browser-test-normalize-command ()
+  "Normalize nil, string and list command forms."
+  (should-not (azure--normalize-command nil))
+  (should (equal (azure--normalize-command "vm  create") '("vm" "create")))
+  (should (equal (azure--normalize-command '("vm" "create")) '("vm" "create")))
+  (should-error (azure--normalize-command 42) :type 'error)
+  (should-error (azure--normalize-command '("vm" 1)) :type 'error))
 
 
 ;;;; CLI layer

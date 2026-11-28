@@ -112,22 +112,220 @@ COMMAND is a list of strings, for example (\"vm\" \"create\")."
 
 
 
+(defun azure--normalize-command (command)
+  "Normalize COMMAND into a list of strings.
+COMMAND can be nil, a string, or a list of strings."
+  (cond
+   ((null command) nil)
+   ((stringp command)
+    (split-string command "[ \t]+" t))
+   ((and (listp command)
+         (cl-every #'stringp command))
+    command)
+   (t
+    (error "Invalid Azure command: %S" command))))
+
+
 (defun azure-get-commands (&optional command)
   "Return parsed Azure CLI help for COMMAND.
 COMMAND can be nil, a string, or a list of strings."
-  (let ((command
-         (cond
-          ((null command) nil)
-          ((stringp command)
-           (split-string command "[ \t]+" t))
-          ((and (listp command)
-                (cl-every #'stringp command))
-           command)
-          (t
-           (error "Invalid Azure command: %S" command)))))
+  (azure--parse-help
+   (azure--get-help (azure--normalize-command command))))
 
-    (azure--parse-help
-     (azure--get-help command))))
+
+;;;; 2b. Command details parser
+;;;; Parse the help of a single command into command metadata,
+;;;; dynamically detected argument sections, and examples.
+
+(defun azure--split-help-sections (output)
+  "Split help OUTPUT into an alist of (HEADING . LINES).
+A heading is a line with a non-whitespace character in column 0."
+  (let (sections
+        current-heading
+        current-lines)
+    (dolist (line (split-string output "\n"))
+      (if (string-match-p "^\\S-" line)
+          (progn
+            (when current-heading
+              (push (cons current-heading (nreverse current-lines))
+                    sections))
+            (setq current-heading line
+                  current-lines nil))
+        (when current-heading
+          (push line current-lines))))
+    (when current-heading
+      (push (cons current-heading (nreverse current-lines)) sections))
+    (nreverse sections)))
+
+
+(defun azure--join-description (lines)
+  "Join LINES into a single description string.
+Blank lines and trailing line-continuation backslashes are ignored.
+A line break after a trailing hyphen is removed so wrapped
+hyphenated words stay joined."
+  (let (parts)
+    (dolist (line lines)
+      (let ((text (string-trim
+                   (replace-regexp-in-string "\\\\+$" "" line))))
+        (unless (string-empty-p text)
+          (if (and parts (string-suffix-p "-" (car parts)))
+              (setcar parts (concat (car parts) text))
+            (push text parts)))))
+    (string-join (nreverse parts) " ")))
+
+
+(defun azure--extract-tags (text)
+  "Return the bracketed tags found in TEXT."
+  (let (tags
+        (start 0))
+    (while (string-match "\\[\\([^]]+\\)\\]" text start)
+      (push (match-string 1 text) tags)
+      (setq start (match-end 0)))
+    (nreverse tags)))
+
+
+(defun azure--strip-tags (text)
+  "Return TEXT with bracketed tags removed and whitespace collapsed."
+  (string-trim
+   (replace-regexp-in-string
+    "[ \t]+" " "
+    (replace-regexp-in-string "\\[[^]]+\\]" "" text))))
+
+
+(defun azure--parse-command-line (lines)
+  "Parse the command declaration from LINES.
+Return a plist with :name, :full-name and :description, or nil."
+  (let ((index 0)
+        line)
+    (while (and (< index (length lines))
+                (string-empty-p (string-trim (nth index lines))))
+      (cl-incf index))
+    (setq line (nth index lines))
+    (when line
+      (let* ((trimmed (string-trim line))
+             (colon (string-match ":" trimmed))
+             (left (if colon
+                       (string-trim (substring trimmed 0 colon))
+                     trimmed))
+             (first (if colon
+                        (string-trim (substring trimmed (1+ colon)))
+                      ""))
+             (continuations (nthcdr (1+ index) lines))
+             (tokens (split-string left "[ \t]+" t)))
+        (list :name (car (last tokens))
+              :full-name left
+              :description
+              (azure--join-description (cons first continuations)))))))
+
+
+(defun azure--parse-argument-section (heading lines)
+  "Parse one argument section HEADING from LINES."
+  (let (entries
+        current)
+    (cl-labels
+        ((flush ()
+           (when current
+             (push (list :name (nth 0 current)
+                         :tags (nth 1 current)
+                         :description
+                         (azure--join-description
+                          (nreverse (nth 2 current))))
+                   entries)
+             (setq current nil))))
+      (dolist (line lines)
+        (cond
+         ((string-empty-p (string-trim line))
+          (flush))
+         ((string-match "^    \\(\\S-.*\\)$" line)
+          (flush)
+          (let* ((text (match-string 1 line))
+                 (colon (string-match ":" text))
+                 (left (if colon
+                           (string-trim (substring text 0 colon))
+                         (string-trim text)))
+                 (first (if colon
+                            (string-trim (substring text (1+ colon)))
+                          "")))
+            (setq current
+                  (list (azure--strip-tags left)
+                        (azure--extract-tags left)
+                        (list first)))))
+         (current
+          (push (string-trim line) (nth 2 current)))))
+      (flush))
+    (list :section heading :entries (nreverse entries))))
+
+
+(defun azure--parse-examples (lines)
+  "Parse EXAMPLES section LINES into a list of (:title :command) plists."
+  (let (examples
+        title
+        command)
+    (cl-labels
+        ((flush ()
+           (when (or title command)
+             (push (list :title (string-trim (or title ""))
+                         :command
+                         (azure--join-description (nreverse command)))
+                   examples))
+           (setq title nil
+                 command nil)))
+      (dolist (line lines)
+        (cond
+         ((string-empty-p (string-trim line))
+          (flush))
+         ((string-match "^    \\(\\S-.*\\)$" line)
+          (if command
+              (progn
+                (flush)
+                (setq title (match-string 1 line)))
+            (setq title
+                  (if title
+                      (azure--join-description
+                       (list title (match-string 1 line)))
+                    (match-string 1 line)))))
+         ((string-match "^     +\\(.*\\)$" line)
+          (push (match-string 1 line) command))))
+      (flush))
+    (nreverse examples)))
+
+
+(defun azure--parse-command-help (output)
+  "Parse Azure CLI command help OUTPUT into a detailed plist.
+The result contains :name, :full-name, :description, :arguments
+and :examples. Argument categories are detected dynamically from
+the section headings."
+  (let (name
+        full-name
+        description
+        arguments
+        examples)
+    (dolist (section (azure--split-help-sections output))
+      (let ((heading (car section))
+            (lines (cdr section)))
+        (cond
+         ((string= heading "Command")
+          (let ((command (azure--parse-command-line lines)))
+            (setq name (plist-get command :name)
+                  full-name (plist-get command :full-name)
+                  description (plist-get command :description))))
+         ((string= heading "Examples")
+          (setq examples (azure--parse-examples lines)))
+         ((string-match-p "Arguments[ \t]*$" heading)
+          (push (azure--parse-argument-section heading lines)
+                arguments)))))
+    (list :name name
+          :full-name full-name
+          :description description
+          :arguments (nreverse arguments)
+          :examples examples)))
+
+
+(defun azure-get-command-details (command)
+  "Return parsed details for Azure command COMMAND.
+COMMAND can be nil, a string, or a list of strings."
+  (azure--parse-command-help
+   (azure--get-help (azure--normalize-command command))))
 
 
 ;;;; 3. Navigation/model layer
