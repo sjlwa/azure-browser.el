@@ -1,0 +1,441 @@
+;;; azure-browser-test.el --- Tests for azure-browser -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'azure-browser)
+
+;;;; Helpers
+
+(defconst azure-test--sample-help
+  "Group
+    azure-cli : Command-line tools for Azure.
+
+Subgroups:
+    account : Manage Azure subscription information.
+    vm : Manage Linux or Windows virtual machines.
+
+Commands:
+    login : Log in to Azure.
+    logout : Log out to remove access to Azure subscriptions.
+")
+
+(defmacro azure-test--with-killed-buffers (buffers &rest body)
+  "Run BODY then kill each buffer name in BUFFERS."
+  (declare (indent 1))
+  `(unwind-protect
+       (progn ,@body)
+     (dolist (buf ,buffers)
+       (when (get-buffer buf)
+         (kill-buffer buf)))))
+
+
+;;;; Parser layer
+
+(ert-deftest azure-browser-test-parse-help-full ()
+  "Parse a realistic help output into all three sections."
+  (let ((parsed (azure--parse-help azure-test--sample-help)))
+    (should (equal (plist-get parsed :groups)
+                   '(("azure-cli" "Command-line tools for Azure."))))
+    (should (equal (plist-get parsed :subgroups)
+                   '(("account" "Manage Azure subscription information.")
+                     ("vm" "Manage Linux or Windows virtual machines."))))
+    (should (equal (plist-get parsed :commands)
+                   '(("login" "Log in to Azure.")
+                     ("logout" "Log out to remove access to Azure subscriptions."))))))
+
+(ert-deftest azure-browser-test-parse-help-description-with-colon ()
+  "Keep colons that appear inside a description."
+  (let ((parsed (azure--parse-help
+                 "Commands:\n    foo : format key:value pairs.\n")))
+    (should (equal (plist-get parsed :commands)
+                   '(("foo" "format key:value pairs."))))))
+
+(ert-deftest azure-browser-test-parse-help-no-description ()
+  "An entry without a description gets an empty string."
+  (let ((parsed (azure--parse-help "Commands:\n    foo\n")))
+    (should (equal (plist-get parsed :commands) '(("foo" ""))))))
+
+(ert-deftest azure-browser-test-parse-help-optional-colon ()
+  "An entry may omit the separating colon."
+  (let ((parsed (azure--parse-help "Commands:\n    foo   does a thing\n")))
+    (should (equal (plist-get parsed :commands)
+                   '(("foo" "does a thing"))))))
+
+(ert-deftest azure-browser-test-parse-help-continuation ()
+  "Continuation lines are joined onto the previous description."
+  (let ((parsed (azure--parse-help
+                 (concat "Commands:\n"
+                         "    foo : This is a long\n"
+                         "          description that continues.\n"))))
+    (should (equal (plist-get parsed :commands)
+                   '(("foo" "This is a long description that continues."))))))
+
+(ert-deftest azure-browser-test-parse-help-empty ()
+  "Empty or irrelevant output produces empty sections."
+  (let ((parsed (azure--parse-help "nothing useful here\n")))
+    (should-not (plist-get parsed :groups))
+    (should-not (plist-get parsed :subgroups))
+    (should-not (plist-get parsed :commands))))
+
+(ert-deftest azure-browser-test-parse-help-section-boundaries ()
+  "A new heading finalizes the previous section."
+  (let ((parsed (azure--parse-help
+                 (concat "Subgroups:\n"
+                         "    vm : Virtual machines.\n"
+                         "\n"
+                         "Commands:\n"
+                         "    create : Create a VM.\n"))))
+    (should (equal (plist-get parsed :subgroups)
+                   '(("vm" "Virtual machines."))))
+    (should (equal (plist-get parsed :commands)
+                   '(("create" "Create a VM."))))))
+
+(ert-deftest azure-browser-test-parse-help-ends-on-unindented-text ()
+  "Non-indented text terminates the current section."
+  (let ((parsed (azure--parse-help
+                 (concat "Commands:\n"
+                         "    login : Log in.\n"
+                         "Some footer text\n"
+                         "    ignored : Not part of a section.\n"))))
+    (should (equal (plist-get parsed :commands) '(("login" "Log in."))))))
+
+(ert-deftest azure-browser-test-parse-help-ignores-entries-without-section ()
+  "Indented entries before any heading are ignored."
+  (let ((parsed (azure--parse-help "    orphan : Nobody owns me.\n")))
+    (should-not (plist-get parsed :groups))
+    (should-not (plist-get parsed :subgroups))
+    (should-not (plist-get parsed :commands))))
+
+
+;;;; CLI layer
+
+(ert-deftest azure-browser-test-get-help-returns-output ()
+  "Return the output of a successful `az ... --help' call."
+  (let (captured)
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (_program _infile _destination _display &rest args)
+                 (setq captured args)
+                 (insert "help text")
+                 0)))
+      (should (equal (azure--get-help '("vm" "create")) "help text"))
+      (should (equal captured '("vm" "create" "--help"))))))
+
+(ert-deftest azure-browser-test-get-help-signals-on-failure ()
+  "Signal an error when the CLI command fails."
+  (cl-letf (((symbol-function 'call-process)
+             (lambda (&rest _) 1)))
+    (should-error (azure--get-help '("vm")) :type 'error)))
+
+(ert-deftest azure-browser-test-get-commands-parses ()
+  "Parse the output returned by the CLI layer."
+  (cl-letf (((symbol-function 'azure--get-help)
+             (lambda (_command) azure-test--sample-help)))
+    (let ((parsed (azure-get-commands '("vm"))))
+      (should (equal (plist-get parsed :commands)
+                     '(("login" "Log in to Azure.")
+                       ("logout" "Log out to remove access to Azure subscriptions.")))))))
+
+(ert-deftest azure-browser-test-get-commands-nil ()
+  "A nil command is passed through as an empty list."
+  (let (captured)
+    (cl-letf (((symbol-function 'azure--get-help)
+               (lambda (command) (setq captured command) "")))
+      (azure-get-commands nil)
+      (should (equal captured nil)))))
+
+(ert-deftest azure-browser-test-get-commands-string ()
+  "A string command is split on whitespace."
+  (let (captured)
+    (cl-letf (((symbol-function 'azure--get-help)
+               (lambda (command) (setq captured command) "")))
+      (azure-get-commands "vm   create")
+      (should (equal captured '("vm" "create"))))))
+
+(ert-deftest azure-browser-test-get-commands-list ()
+  "A list command is passed through unchanged."
+  (let (captured)
+    (cl-letf (((symbol-function 'azure--get-help)
+               (lambda (command) (setq captured command) "")))
+      (azure-get-commands '("vm" "create"))
+      (should (equal captured '("vm" "create"))))))
+
+(ert-deftest azure-browser-test-get-commands-invalid ()
+  "Invalid command types signal an error before running the CLI."
+  (cl-letf (((symbol-function 'azure--get-help)
+             (lambda (_command) (error "should not be called"))))
+    (should-error (azure-get-commands 42) :type 'error)
+    (should-error (azure-get-commands '("vm" 1)) :type 'error)))
+
+
+;;;; Navigation/model layer
+
+(ert-deftest azure-browser-test-context ()
+  "Render the current path as a readable command."
+  (let ((azure--browser-path nil))
+    (should (equal (azure-browser--context) "az")))
+  (let ((azure--browser-path '("vm" "create")))
+    (should (equal (azure-browser--context) "az vm create"))))
+
+(ert-deftest azure-browser-test-load-stores-data ()
+  "Loading stores parsed data for the current path."
+  (let ((azure--browser-path '("vm"))
+        (azure--browser-data nil))
+    (cl-letf (((symbol-function 'azure-get-commands)
+               (lambda (command)
+                 (should (equal command '("vm")))
+                 '(:groups nil :subgroups nil :commands (("create" "Create."))))))
+      (azure-browser--load)
+      (should (equal azure--browser-data
+                     '(:groups nil :subgroups nil :commands (("create" "Create."))))))))
+
+(ert-deftest azure-browser-test-navigate ()
+  "Navigating appends the subgroup and refreshes."
+  (let ((azure--browser-path '("vm"))
+        refreshed)
+    (cl-letf (((symbol-function 'azure-browser-refresh)
+               (lambda () (setq refreshed t))))
+      (azure-browser--navigate "create")
+      (should (equal azure--browser-path '("vm" "create")))
+      (should refreshed))))
+
+(ert-deftest azure-browser-test-back ()
+  "Going back removes the last path element and refreshes."
+  (let ((azure--browser-path '("vm" "create"))
+        (refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser-refresh)
+               (lambda () (cl-incf refreshes))))
+      (azure-browser-back)
+      (should (equal azure--browser-path '("vm")))
+      (should (= refreshes 1)))))
+
+(ert-deftest azure-browser-test-back-at-root ()
+  "Going back at the root does nothing."
+  (let ((azure--browser-path nil)
+        (refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser-refresh)
+               (lambda () (cl-incf refreshes))))
+      (azure-browser-back)
+      (should-not azure--browser-path)
+      (should (= refreshes 0)))))
+
+(ert-deftest azure-browser-test-reset ()
+  "Resetting clears the path and refreshes."
+  (let ((azure--browser-path '("vm" "create"))
+        (refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser-refresh)
+               (lambda () (cl-incf refreshes))))
+      (azure-browser-reset)
+      (should-not azure--browser-path)
+      (should (= refreshes 1)))))
+
+
+;;;; UI/rendering layer
+
+(ert-deftest azure-browser-test-entries ()
+  "Convert parsed items into tabulated-list entries."
+  (should (equal (azure-browser--entries '(("vm" "Virtual machines")
+                                           ("account" "Subscriptions")))
+                 '(("vm" ["vm" "Virtual machines"])
+                   ("account" ["account" "Subscriptions"])))))
+
+(ert-deftest azure-browser-test-render ()
+  "Render items into a buffer with the expected format and level."
+  (azure-test--with-killed-buffers '("*Azure Test Render*")
+    (azure-browser--render "*Azure Test Render*" 'subgroups "Subgroup"
+                           '(("vm" "Virtual machines")))
+    (with-current-buffer "*Azure Test Render*"
+      (should (derived-mode-p 'azure-browser-mode))
+      (should (eq azure-browser--level 'subgroups))
+      (should (equal tabulated-list-format
+                     (vector '("Subgroup" 22 t) '("Description" 70 nil))))
+      (should (equal tabulated-list-entries
+                     '(("vm" ["vm" "Virtual machines"]))))
+      (should (string-match-p "Virtual machines" (buffer-string))))))
+
+(ert-deftest azure-browser-test-refresh-renders-all-buffers ()
+  "Refresh loads data and renders groups, subgroups and commands."
+  (let (calls)
+    (cl-letf (((symbol-function 'azure-browser--load)
+               (lambda ()
+                 (setq azure--browser-data
+                       '(:groups (("g" "Group"))
+                         :subgroups (("s" "Sub"))
+                         :commands (("c" "Cmd"))))))
+              ((symbol-function 'azure-browser--render)
+               (lambda (buffer level title items)
+                 (push (list buffer level title items) calls))))
+      (azure-browser--refresh)
+      (setq calls (nreverse calls))
+      (should (equal (mapcar #'car calls)
+                     (list azure-browser--groups-buffer
+                           azure-browser--subgroups-buffer
+                           azure-browser--commands-buffer)))
+      (should (equal (mapcar #'cadr calls) '(groups subgroups commands)))
+      (should (equal (cadddr (nth 2 calls)) '(("c" "Cmd")))))))
+
+(ert-deftest azure-browser-test-refresh-groups-fallback ()
+  "Use the current context when no groups are returned."
+  (let ((azure--browser-path '("vm"))
+        calls)
+    (cl-letf (((symbol-function 'azure-browser--load)
+               (lambda () (setq azure--browser-data '(:groups nil))))
+              ((symbol-function 'azure-browser--render)
+                (lambda (buffer _level _title items)
+                  (push (list buffer items) calls))))
+      (azure-browser--refresh)
+      (let ((groups-call (cl-find-if (lambda (c)
+                                       (equal (car c) azure-browser--groups-buffer))
+                                     calls)))
+        (should (equal (cadr groups-call) '(("az vm" ""))))))))
+
+(ert-deftest azure-browser-test-refresh-reports-context ()
+  "A successful refresh reports the current context."
+  (let ((azure--browser-path '("vm"))
+        message-text)
+    (cl-letf (((symbol-function 'azure-browser--refresh) #'ignore)
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq message-text (apply #'format fmt args)))))
+      (azure-browser-refresh)
+      (should (string-match-p "az vm" message-text)))))
+
+(ert-deftest azure-browser-test-refresh-reports-errors ()
+  "A failing refresh is reported without signaling."
+  (let (message-text)
+    (cl-letf (((symbol-function 'azure-browser--refresh)
+               (lambda () (error "boom")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq message-text (apply #'format fmt args)))))
+      (should-not (condition-case nil
+                      (progn (azure-browser-refresh) nil)
+                    (error t)))
+      (should (string-match-p "Azure browser error: boom" message-text)))))
+
+
+;;;; Selection/actions
+
+(ert-deftest azure-browser-test-select-no-entry ()
+  "Selecting with no entry signals a user error."
+  (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
+    (should-error (azure-browser-select) :type 'user-error)))
+
+(ert-deftest azure-browser-test-select-subgroup-navigates ()
+  "Selecting a subgroup navigates into it."
+  (let ((azure-browser--level 'subgroups)
+        selected)
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () "vm"))
+              ((symbol-function 'azure-browser--navigate)
+               (lambda (entry) (setq selected entry))))
+      (azure-browser-select)
+      (should (equal selected "vm")))))
+
+(ert-deftest azure-browser-test-select-command-shows-help ()
+  "Selecting a command shows its help."
+  (let ((azure-browser--level 'commands)
+        selected)
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () "create"))
+              ((symbol-function 'azure-browser-show-help)
+               (lambda (entry) (setq selected entry))))
+      (azure-browser-select)
+      (should (equal selected "create")))))
+
+(ert-deftest azure-browser-test-select-group-messages ()
+  "Selecting a group reports the current context."
+  (let ((azure-browser--level 'groups)
+        (azure--browser-path '("vm"))
+        message-text)
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () "g"))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq message-text (apply #'format fmt args)))))
+      (azure-browser-select)
+      (should (string-match-p "az vm" message-text)))))
+
+(ert-deftest azure-browser-test-select-unknown-level ()
+  "Selecting in an unknown buffer signals a user error."
+  (let ((azure-browser--level 'bogus))
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () "x")))
+      (should-error (azure-browser-select) :type 'user-error))))
+
+(ert-deftest azure-browser-test-show-help ()
+  "Display help for a command in the current context."
+  (let ((azure--browser-path '("vm" "create"))
+        captured
+        content)
+    (azure-test--with-killed-buffers (list azure-browser--help-buffer)
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (_program _infile _destination _display &rest args)
+                   (setq captured args)
+                   (insert "usage: az vm create")
+                   0))
+                ((symbol-function 'pop-to-buffer) (lambda (&rest _) nil)))
+        (azure-browser-show-help "show")
+        (with-current-buffer azure-browser--help-buffer
+          (setq content (buffer-substring-no-properties (point-min) (point-max)))
+          (should view-mode)))
+      (should (equal captured '("vm" "create" "show" "--help")))
+      (should (equal content "usage: az vm create")))))
+
+(ert-deftest azure-browser-test-show-help-failure ()
+  "Displaying help signals when the CLI command fails."
+  (let ((azure--browser-path '("vm")))
+    (azure-test--with-killed-buffers (list azure-browser--help-buffer)
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (&rest _) 1))
+                ((symbol-function 'pop-to-buffer) (lambda (&rest _) nil)))
+        (should-error (azure-browser-show-help "create") :type 'error)))))
+
+
+;;;; Entry point and mode
+
+(ert-deftest azure-browser-test-browser-error ()
+  "Starting the browser signals a user error when refresh fails."
+  (cl-letf (((symbol-function 'azure-browser--refresh)
+             (lambda () (error "no az"))))
+    (should-error (azure-browser) :type 'user-error)))
+
+(ert-deftest azure-browser-test-browser-opens-buffers ()
+  "Starting the browser resets the path and opens the three buffers."
+  (azure-test--with-killed-buffers
+      (list azure-browser--groups-buffer
+            azure-browser--subgroups-buffer
+            azure-browser--commands-buffer)
+    (let ((azure--browser-path '("vm")))
+      (cl-letf (((symbol-function 'azure-browser--refresh) #'ignore)
+                ((symbol-function 'delete-other-windows) (lambda (&rest _) nil))
+                ((symbol-function 'split-window-below)
+                 (lambda (&optional _ _) (selected-window)))
+                ((symbol-function 'split-window-right)
+                 (lambda (&optional _ _) (selected-window)))
+                ((symbol-function 'set-window-buffer) (lambda (&rest _) nil))
+                ((symbol-function 'select-window) (lambda (&rest _) nil))
+                ((symbol-function 'get-buffer-window)
+                 (lambda (&rest _) (selected-window))))
+        (azure-browser)
+        (should-not azure--browser-path)
+        (should (get-buffer azure-browser--groups-buffer))
+        (should (get-buffer azure-browser--subgroups-buffer))
+        (should (get-buffer azure-browser--commands-buffer))))))
+
+(ert-deftest azure-browser-test-mode ()
+  "The browser mode derives from tabulated-list-mode and sets display options."
+  (with-temp-buffer
+    (azure-browser-mode)
+    (should (derived-mode-p 'tabulated-list-mode))
+    (should (= tabulated-list-padding 2))
+    (should-not tabulated-list-sort-key)
+    (should truncate-lines)))
+
+(ert-deftest azure-browser-test-keymap ()
+  "The browser keymap binds its navigation and refresh commands."
+  (should (keymapp azure-browser-mode-map))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "RET"))
+              #'azure-browser-select))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "g"))
+              #'azure-browser-refresh))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "q"))
+              #'quit-window))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "C-c C-b"))
+              #'azure-browser-back))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "C-c C-r"))
+              #'azure-browser-reset)))
+
+(provide 'azure-browser-test)
+;;; azure-browser-test.el ends here
