@@ -370,15 +370,11 @@ Currently only `command' is used.")
                  (list azure--browser-selected-command)))))
 
 (defun azure-browser--select-command (command)
-  "Select COMMAND and load its details.
-The raw help is still displayed through `azure-browser-show-help'
-in this phase; rendering will use the parsed details later."
+  "Select COMMAND and render its details."
   (setq azure--browser-selected-command command
         azure--browser-selection-type 'command)
   (condition-case err
-      (progn
-        (azure-browser--load-details)
-        (azure-browser-show-help command))
+      (azure-browser--refresh)
     (error
      (azure-browser--clear-selection)
      (signal (car err) (cdr err)))))
@@ -440,6 +436,7 @@ in this phase; rendering will use the parsed details later."
 
     (define-key map (kbd "RET") #'azure-browser-select)
     (define-key map (kbd "g") #'azure-browser-refresh)
+    (define-key map (kbd "h") #'azure-browser-raw-help)
     (define-key map (kbd "q") #'quit-window)
     (define-key map (kbd "C-<backspace>") #'azure-browser-back)
     (define-key map (kbd "C-c C-b") #'azure-browser-back)
@@ -466,32 +463,125 @@ in this phase; rendering will use the parsed details later."
    items))
 
 
-(defun azure-browser--render (buffer level title items)
-  "Render ITEMS in BUFFER as LEVEL entries with TITLE."
+(defun azure-browser--render-table (buffer level format entries)
+  "Render tabulated-list ENTRIES as LEVEL in BUFFER using FORMAT."
   (with-current-buffer (get-buffer-create buffer)
     (unless (derived-mode-p 'azure-browser-mode)
       (azure-browser-mode))
 
     (setq azure-browser--level level)
-
-    (setq tabulated-list-format
-          (vector
-           (list title 22 t)
-           (list "Description" 70 nil)))
-
-    (setq tabulated-list-entries
-          (azure-browser--entries items))
+    (setq tabulated-list-format format)
+    (setq tabulated-list-entries entries)
 
     (tabulated-list-init-header)
     (tabulated-list-print t)))
 
 
-(defun azure-browser--refresh ()
-  "Refresh all three browser buffers."
-  (azure-browser--load)
+(defun azure-browser--render (buffer level title items)
+  "Render ITEMS in BUFFER as LEVEL entries with TITLE."
+  (azure-browser--render-table
+   buffer level
+   (vector
+    (list title 22 t)
+    (list "Description" 70 nil))
+   (azure-browser--entries items)))
 
-  (when (azure-browser--in-details-p)
-    (azure-browser--load-details))
+
+(defun azure-browser--argument-label (entry)
+  "Return the display label for argument ENTRY."
+  (let ((name (or (plist-get entry :name) ""))
+        (tags (plist-get entry :tags)))
+    (if tags
+        (concat name " [" (string-join tags ", ") "]")
+      name)))
+
+
+(defun azure-browser--argument-entries (sections)
+  "Convert argument SECTIONS into tabulated-list entries.
+The section name is shown only on the first entry of each section."
+  (if (not sections)
+      (list (list 'no-arguments
+                  (vector "" "(no arguments)" "")))
+    (let (entries
+          (index 0))
+      (dolist (section sections)
+        (let ((heading (or (plist-get section :section) ""))
+              (items (plist-get section :entries))
+              (first t))
+          (if items
+              (dolist (item items)
+                (push (list (list 'argument index)
+                            (vector (if first heading "")
+                                    (azure-browser--argument-label item)
+                                    (or (plist-get item :description) "")))
+                      entries)
+                (setq first nil)
+                (cl-incf index))
+            (push (list (list 'argument index)
+                        (vector heading "(none)" ""))
+                  entries)
+            (cl-incf index))))
+      (nreverse entries))))
+
+
+(defun azure-browser--example-entries (examples)
+  "Convert EXAMPLES into tabulated-list entries."
+  (if (not examples)
+      (list (list 'no-examples
+                  (vector "(no examples)" "")))
+    (let (entries
+          (index 0))
+      (dolist (example examples)
+        (push (list (list 'example index)
+                    (vector (or (plist-get example :title) "")
+                            (or (plist-get example :command) "")))
+              entries)
+        (cl-incf index))
+      (nreverse entries))))
+
+
+(defun azure-browser--render-command-details ()
+  "Render the selected command details in the three browser buffers."
+  (let* ((details azure--browser-command-details)
+         (full-name (or (plist-get details :full-name)
+                        (azure-browser--context)))
+         (description (or (plist-get details :description) ""))
+         (sections (plist-get details :arguments))
+         (examples (plist-get details :examples)))
+
+    ;; Top: selected command.
+    (azure-browser--render-table
+     azure-browser--groups-buffer
+     'command
+     (vector
+      (list "Command" 30 t)
+      (list "Description" 70 nil))
+     (list (list full-name
+                 (vector full-name description))))
+
+    ;; Bottom left: argument categories and entries.
+    (azure-browser--render-table
+     azure-browser--subgroups-buffer
+     'arguments
+     (vector
+      (list "Section" 22 t)
+      (list "Argument" 30 nil)
+      (list "Description" 50 nil))
+     (azure-browser--argument-entries sections))
+
+    ;; Bottom right: examples.
+    (azure-browser--render-table
+     azure-browser--commands-buffer
+     'examples
+     (vector
+      (list "Example" 30 t)
+      (list "Command" 70 nil))
+     (azure-browser--example-entries examples))))
+
+
+(defun azure-browser--refresh-navigation ()
+  "Load and render the current navigation context."
+  (azure-browser--load)
 
   (let* ((groups (plist-get azure--browser-data :groups))
          (subgroups (plist-get azure--browser-data :subgroups))
@@ -518,6 +608,19 @@ in this phase; rendering will use the parsed details later."
      'commands
      "Command"
      commands)))
+
+
+(defun azure-browser--refresh-details ()
+  "Load and render details for the selected command."
+  (azure-browser--load-details)
+  (azure-browser--render-command-details))
+
+
+(defun azure-browser--refresh ()
+  "Refresh the browser according to the current mode."
+  (if (azure-browser--in-details-p)
+      (azure-browser--refresh-details)
+    (azure-browser--refresh-navigation)))
 
 
 (defun azure-browser-refresh ()
@@ -575,6 +678,18 @@ in this phase; rendering will use the parsed details later."
         (goto-char (point-min))
         (view-mode 1))
       (pop-to-buffer azure-browser--help-buffer))))
+
+
+(defun azure-browser-raw-help ()
+  "Display raw help for the selected command."
+  (interactive)
+  (let ((command
+         (or azure--browser-selected-command
+             (and (eq azure-browser--level 'commands)
+                  (tabulated-list-get-id)))))
+    (unless command
+      (user-error "No command selected"))
+    (azure-browser-show-help command)))
 
 
 ;;;; 7. Entry point and window layout

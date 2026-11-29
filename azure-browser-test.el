@@ -421,32 +421,27 @@ Examples
       (should (equal azure--browser-command-details '(:name "create"))))))
 
 (ert-deftest azure-browser-test-select-command ()
-  "Selecting a command stores its details without changing the path."
+  "Selecting a command sets the model and refreshes without moving the path."
   (let ((azure--browser-path '("vm"))
         (azure--browser-selected-command nil)
         (azure--browser-selection-type nil)
         (azure--browser-command-details nil)
-        shown)
-    (cl-letf (((symbol-function 'azure-browser--load-details)
-               (lambda ()
-                 (setq azure--browser-command-details '(:name "create"))))
-              ((symbol-function 'azure-browser-show-help)
-               (lambda (command) (setq shown command))))
+        (refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser--refresh)
+               (lambda () (cl-incf refreshes))))
       (azure-browser--select-command "create")
       (should (equal azure--browser-path '("vm")))
       (should (equal azure--browser-selected-command "create"))
       (should (eq azure--browser-selection-type 'command))
-      (should (equal azure--browser-command-details '(:name "create")))
-      (should (equal shown "create")))))
+      (should (= refreshes 1)))))
 
 (ert-deftest azure-browser-test-select-command-error-clears-selection ()
-  "A failed detail load clears the partial selection."
+  "A failed refresh clears the partial selection."
   (let ((azure--browser-selected-command nil)
         (azure--browser-selection-type nil)
         (azure--browser-command-details nil))
-    (cl-letf (((symbol-function 'azure-browser--load-details)
-               (lambda () (error "boom")))
-              ((symbol-function 'azure-browser-show-help) #'ignore))
+    (cl-letf (((symbol-function 'azure-browser--refresh)
+               (lambda () (error "boom"))))
       (should-error (azure-browser--select-command "create") :type 'error)
       (should-not azure--browser-selected-command)
       (should-not azure--browser-selection-type)
@@ -495,20 +490,24 @@ Examples
       (should-not azure--browser-command-details))))
 
 (ert-deftest azure-browser-test-refresh-reloads-details ()
-  "Refresh reloads details while in details mode."
+  "Refresh reloads and renders details while in details mode."
   (let ((azure--browser-selection-type 'command)
         (azure--browser-selected-command "create")
         (azure--browser-command-details nil)
         (azure--browser-data nil)
-        (detail-loads 0))
-    (cl-letf (((symbol-function 'azure-browser--load) #'ignore)
+        (detail-loads 0)
+        (detail-renders 0))
+    (cl-letf (((symbol-function 'azure-browser--load)
+               (lambda () (error "navigation load should not run")))
               ((symbol-function 'azure-browser--load-details)
                (lambda ()
                  (cl-incf detail-loads)
                  (setq azure--browser-command-details '(:name "create"))))
-              ((symbol-function 'azure-browser--render) #'ignore))
+              ((symbol-function 'azure-browser--render-command-details)
+               (lambda () (cl-incf detail-renders))))
       (azure-browser--refresh)
       (should (= detail-loads 1))
+      (should (= detail-renders 1))
       (should (equal azure--browser-command-details '(:name "create"))))))
 
 (ert-deftest azure-browser-test-refresh-skips-details-in-navigation ()
@@ -546,6 +545,95 @@ Examples
       (should (equal tabulated-list-entries
                      '(("vm" ["vm" "Virtual machines"]))))
       (should (string-match-p "Virtual machines" (buffer-string))))))
+
+
+;;;; Dynamic rendering (phase 4)
+
+(ert-deftest azure-browser-test-argument-entries ()
+  "Build argument rows with section labels, tags and descriptions."
+  (let ((sections
+         '((:section "Arguments"
+            :entries ((:name "--name" :tags ("Required") :description "Name.")
+                      (:name "--count" :tags nil :description "Count.")))
+           (:section "Global Arguments"
+            :entries ((:name "--output" :tags nil :description "Output."))))))
+    (should (equal (azure-browser--argument-entries sections)
+                   '(((argument 0) ["Arguments" "--name [Required]" "Name."])
+                     ((argument 1) ["" "--count" "Count."])
+                     ((argument 2) ["Global Arguments" "--output" "Output."]))))))
+
+(ert-deftest azure-browser-test-argument-entries-empty ()
+  "Render placeholders for missing or empty argument sections."
+  (should (equal (azure-browser--argument-entries nil)
+                 '((no-arguments ["" "(no arguments)" ""]))))
+  (should (equal (azure-browser--argument-entries
+                  '((:section "Arguments" :entries nil)))
+                 '(((argument 0) ["Arguments" "(none)" ""])))))
+
+(ert-deftest azure-browser-test-example-entries ()
+  "Build example rows and an empty placeholder."
+  (should (equal (azure-browser--example-entries
+                  '((:title "T1" :command "C1")
+                    (:title "T2" :command "C2")))
+                 '(((example 0) ["T1" "C1"])
+                   ((example 1) ["T2" "C2"]))))
+  (should (equal (azure-browser--example-entries nil)
+                 '((no-examples ["(no examples)" ""])))))
+
+(ert-deftest azure-browser-test-render-command-details ()
+  "Render command, arguments and examples into the three buffers."
+  (azure-test--with-killed-buffers
+      (list azure-browser--groups-buffer
+            azure-browser--subgroups-buffer
+            azure-browser--commands-buffer)
+    (let ((azure--browser-command-details
+           '(:name "create"
+             :full-name "az vm create"
+             :description "Create a VM."
+             :arguments
+             ((:section "Arguments"
+               :entries ((:name "--name" :tags ("Required")
+                          :description "Name."))))
+             :examples ((:title "Create." :command "az vm create")))))
+      (azure-browser--render-command-details)
+
+      (with-current-buffer azure-browser--groups-buffer
+        (should (eq azure-browser--level 'command))
+        (should (equal tabulated-list-format
+                       (vector '("Command" 30 t)
+                               '("Description" 70 nil))))
+        (should (equal tabulated-list-entries
+                       '(("az vm create" ["az vm create" "Create a VM."]))))
+        (should (string-match-p "az vm create" (buffer-string))))
+
+      (with-current-buffer azure-browser--subgroups-buffer
+        (should (eq azure-browser--level 'arguments))
+        (should (equal (mapcar #'cadr tabulated-list-entries)
+                       '(["Arguments" "--name [Required]" "Name."]))))
+
+      (with-current-buffer azure-browser--commands-buffer
+        (should (eq azure-browser--level 'examples))
+        (should (equal (mapcar #'cadr tabulated-list-entries)
+                       '(["Create." "az vm create"])))))))
+
+(ert-deftest azure-browser-test-refresh-dispatches-by-mode ()
+  "Refresh chooses navigation or details rendering."
+  (let ((azure--browser-selection-type 'command)
+        (detail-refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser--refresh-details)
+               (lambda () (cl-incf detail-refreshes)))
+              ((symbol-function 'azure-browser--refresh-navigation)
+               (lambda () (error "navigation should not run"))))
+      (azure-browser--refresh)
+      (should (= detail-refreshes 1))))
+  (let ((azure--browser-selection-type nil)
+        (navigation-refreshes 0))
+    (cl-letf (((symbol-function 'azure-browser--refresh-navigation)
+               (lambda () (cl-incf navigation-refreshes)))
+              ((symbol-function 'azure-browser--refresh-details)
+               (lambda () (error "details should not run"))))
+      (azure-browser--refresh)
+      (should (= navigation-refreshes 1)))))
 
 (ert-deftest azure-browser-test-refresh-renders-all-buffers ()
   "Refresh loads data and renders groups, subgroups and commands."
@@ -679,6 +767,33 @@ Examples
         (should-error (azure-browser-show-help "create") :type 'error)))))
 
 
+(ert-deftest azure-browser-test-raw-help-selected-command ()
+  "Raw help uses the command selected in details mode."
+  (let ((azure--browser-selected-command "create")
+        shown)
+    (cl-letf (((symbol-function 'azure-browser-show-help)
+               (lambda (command) (setq shown command))))
+      (azure-browser-raw-help)
+      (should (equal shown "create")))))
+
+(ert-deftest azure-browser-test-raw-help-navigation-command ()
+  "Raw help uses the selected command in the navigation command buffer."
+  (let ((azure--browser-selected-command nil)
+        (azure-browser--level 'commands)
+        shown)
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () "show"))
+              ((symbol-function 'azure-browser-show-help)
+               (lambda (command) (setq shown command))))
+      (azure-browser-raw-help)
+      (should (equal shown "show")))))
+
+(ert-deftest azure-browser-test-raw-help-no-command ()
+  "Raw help without a command signals a user error."
+  (let ((azure--browser-selected-command nil)
+        (azure-browser--level 'subgroups))
+    (should-error (azure-browser-raw-help) :type 'user-error)))
+
+
 ;;;; Entry point and mode
 
 (ert-deftest azure-browser-test-browser-error ()
@@ -732,6 +847,8 @@ Examples
               #'azure-browser-select))
   (should (eq (lookup-key azure-browser-mode-map (kbd "g"))
               #'azure-browser-refresh))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "h"))
+              #'azure-browser-raw-help))
   (should (eq (lookup-key azure-browser-mode-map (kbd "q"))
               #'quit-window))
   (should (eq (lookup-key azure-browser-mode-map (kbd "C-c C-b"))
