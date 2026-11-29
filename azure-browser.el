@@ -337,10 +337,51 @@ COMMAND can be nil, a string, or a list of strings."
 (defvar azure--browser-data nil
   "Parsed help data for the current Azure CLI path.")
 
+(defvar azure--browser-selected-command nil
+  "Currently selected command name, or nil in navigation mode.")
+
+(defvar azure--browser-selection-type nil
+  "Type of the current selection, or nil in navigation mode.
+Currently only `command' is used.")
+
+(defvar azure--browser-command-details nil
+  "Parsed details for `azure--browser-selected-command'.")
+
+(defun azure-browser--in-details-p ()
+  "Return non-nil when the browser is showing command details."
+  (eq azure--browser-selection-type 'command))
+
+(defun azure-browser--clear-selection ()
+  "Return the model to navigation mode."
+  (setq azure--browser-selected-command nil
+        azure--browser-selection-type nil
+        azure--browser-command-details nil))
+
 (defun azure-browser--load ()
   "Load help data for the current navigation path."
   (setq azure--browser-data
         (azure-get-commands azure--browser-path)))
+
+(defun azure-browser--load-details ()
+  "Load parsed details for the selected command."
+  (setq azure--browser-command-details
+        (azure-get-command-details
+         (append azure--browser-path
+                 (list azure--browser-selected-command)))))
+
+(defun azure-browser--select-command (command)
+  "Select COMMAND and load its details.
+The raw help is still displayed through `azure-browser-show-help'
+in this phase; rendering will use the parsed details later."
+  (setq azure--browser-selected-command command
+        azure--browser-selection-type 'command)
+  (condition-case err
+      (progn
+        (azure-browser--load-details)
+        (azure-browser-show-help command))
+    (error
+     (azure-browser--clear-selection)
+     (signal (car err) (cdr err)))))
 
 (defun azure-browser--context ()
   "Return the current command path as a readable string."
@@ -350,21 +391,27 @@ COMMAND can be nil, a string, or a list of strings."
 
 (defun azure-browser--navigate (subgroup)
   "Navigate into SUBGROUP."
+  (azure-browser--clear-selection)
   (setq azure--browser-path
         (append azure--browser-path (list subgroup)))
   (azure-browser-refresh))
 
 (defun azure-browser-back ()
-  "Navigate one level up."
+  "Navigate one level up, or leave command details."
   (interactive)
-  (when azure--browser-path
+  (cond
+   ((azure-browser--in-details-p)
+    (azure-browser--clear-selection)
+    (azure-browser-refresh))
+   (azure--browser-path
     (setq azure--browser-path
           (butlast azure--browser-path))
-    (azure-browser-refresh)))
+    (azure-browser-refresh))))
 
 (defun azure-browser-reset ()
   "Return to the Azure CLI root."
   (interactive)
+  (azure-browser--clear-selection)
   (setq azure--browser-path nil)
   (azure-browser-refresh))
 
@@ -443,6 +490,9 @@ COMMAND can be nil, a string, or a list of strings."
   "Refresh all three browser buffers."
   (azure-browser--load)
 
+  (when (azure-browser--in-details-p)
+    (azure-browser--load-details))
+
   (let* ((groups (plist-get azure--browser-data :groups))
          (subgroups (plist-get azure--browser-data :subgroups))
          (commands (plist-get azure--browser-data :commands)))
@@ -497,7 +547,7 @@ COMMAND can be nil, a string, or a list of strings."
        (azure-browser--navigate entry))
 
       ('commands
-       (azure-browser-show-help entry))
+       (azure-browser--select-command entry))
 
       ('groups
        (message "Current context: %s"
@@ -533,6 +583,7 @@ COMMAND can be nil, a string, or a list of strings."
   "Open the Azure CLI browser."
   (interactive)
 
+  (azure-browser--clear-selection)
   (setq azure--browser-path nil)
 
   (condition-case err
