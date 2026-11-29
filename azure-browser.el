@@ -498,30 +498,24 @@ Currently only `command' is used.")
 
 (defun azure-browser--argument-entries (sections)
   "Convert argument SECTIONS into tabulated-list entries.
-The section name is shown only on the first entry of each section."
-  (if (not sections)
-      (list (list 'no-arguments
-                  (vector "" "(no arguments)" "")))
-    (let (entries
-          (index 0))
-      (dolist (section sections)
-        (let ((heading (or (plist-get section :section) ""))
-              (items (plist-get section :entries))
-              (first t))
-          (if items
-              (dolist (item items)
-                (push (list (list 'argument index)
-                            (vector (if first heading "")
-                                    (azure-browser--argument-label item)
-                                    (or (plist-get item :description) "")))
-                      entries)
-                (setq first nil)
-                (cl-incf index))
+Emit a heading row for each non-empty section followed by its arguments."
+  (let (entries
+        (index 0))
+    (dolist (section sections)
+      (let ((heading (or (plist-get section :section) ""))
+            (items (plist-get section :entries)))
+        (when items
+          (push (list (list 'section index)
+                      (vector heading ""))
+                entries)
+          (cl-incf index)
+          (dolist (item items)
             (push (list (list 'argument index)
-                        (vector heading "(none)" ""))
+                        (vector (azure-browser--argument-label item)
+                                (or (plist-get item :description) "")))
                   entries)
-            (cl-incf index))))
-      (nreverse entries))))
+            (cl-incf index)))))
+    (nreverse entries)))
 
 
 (defun azure-browser--example-entries (examples)
@@ -564,9 +558,8 @@ The section name is shown only on the first entry of each section."
      azure-browser--subgroups-buffer
      'arguments
      (vector
-      (list "Section" 22 t)
       (list "Argument" 30 nil)
-      (list "Description" 50 nil))
+      (list "Description" 70 nil))
      (azure-browser--argument-entries sections))
 
     ;; Bottom right: examples.

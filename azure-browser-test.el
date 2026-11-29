@@ -558,17 +558,24 @@ Examples
            (:section "Global Arguments"
             :entries ((:name "--output" :tags nil :description "Output."))))))
     (should (equal (azure-browser--argument-entries sections)
-                   '(((argument 0) ["Arguments" "--name [Required]" "Name."])
-                     ((argument 1) ["" "--count" "Count."])
-                     ((argument 2) ["Global Arguments" "--output" "Output."]))))))
+                   '(((section 0) ["Arguments" ""])
+                     ((argument 1) ["--name [Required]" "Name."])
+                     ((argument 2) ["--count" "Count."])
+                     ((section 3) ["Global Arguments" ""])
+                     ((argument 4) ["--output" "Output."]))))))
 
 (ert-deftest azure-browser-test-argument-entries-empty ()
-  "Render placeholders for missing or empty argument sections."
-  (should (equal (azure-browser--argument-entries nil)
-                 '((no-arguments ["" "(no arguments)" ""]))))
+  "Omit empty argument sections and placeholders."
+  (should-not (azure-browser--argument-entries nil))
+  (should-not (azure-browser--argument-entries
+               '((:section "Arguments" :entries nil))))
   (should (equal (azure-browser--argument-entries
-                  '((:section "Arguments" :entries nil)))
-                 '(((argument 0) ["Arguments" "(none)" ""])))))
+                  '((:section "Empty" :entries nil)
+                    (:section "Arguments"
+                     :entries ((:name "--name" :tags nil
+                                :description "Name.")))))
+                 '(((section 0) ["Arguments" ""])
+                   ((argument 1) ["--name" "Name."])))))
 
 (ert-deftest azure-browser-test-example-entries ()
   "Build example rows and an empty placeholder."
@@ -608,8 +615,12 @@ Examples
 
       (with-current-buffer azure-browser--subgroups-buffer
         (should (eq azure-browser--level 'arguments))
-        (should (equal (mapcar #'cadr tabulated-list-entries)
-                       '(["Arguments" "--name [Required]" "Name."]))))
+        (should (equal tabulated-list-format
+                       (vector '("Argument" 30 nil)
+                               '("Description" 70 nil))))
+        (should (equal tabulated-list-entries
+                       '(((section 0) ["Arguments" ""])
+                         ((argument 1) ["--name [Required]" "Name."])))))
 
       (with-current-buffer azure-browser--commands-buffer
         (should (eq azure-browser--level 'examples))
