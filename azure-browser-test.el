@@ -559,10 +559,10 @@ Examples
             :entries ((:name "--output" :tags nil :description "Output."))))))
     (should (equal (azure-browser--argument-entries sections)
                    '(((section 0) ["Arguments" ""])
-                     ((argument 1) ["--name [Required]" "Name."])
-                     ((argument 2) ["--count" "Count."])
+                     ((argument 1) ["   --name [Required]" "Name."])
+                     ((argument 2) ["   --count" "Count."])
                      ((section 3) ["Global Arguments" ""])
-                     ((argument 4) ["--output" "Output."]))))))
+                     ((argument 4) ["   --output" "Output."]))))))
 
 (ert-deftest azure-browser-test-argument-entries-empty ()
   "Omit empty argument sections and placeholders."
@@ -575,7 +575,7 @@ Examples
                      :entries ((:name "--name" :tags nil
                                 :description "Name.")))))
                  '(((section 0) ["Arguments" ""])
-                   ((argument 1) ["--name" "Name."])))))
+                   ((argument 1) ["   --name" "Name."])))))
 
 (ert-deftest azure-browser-test-example-entries ()
   "Build example rows and an empty placeholder."
@@ -620,7 +620,7 @@ Examples
                                '("Description" 70 nil))))
         (should (equal tabulated-list-entries
                        '(((section 0) ["Arguments" ""])
-                         ((argument 1) ["--name [Required]" "Name."])))))
+                         ((argument 1) ["   --name [Required]" "Name."])))))
 
       (with-current-buffer azure-browser--commands-buffer
         (should (eq azure-browser--level 'examples))
