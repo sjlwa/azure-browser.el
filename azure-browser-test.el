@@ -548,6 +548,32 @@ Examples
                  '(("vm" ["vm" "Virtual machines"])
                    ("account" ["account" "Subscriptions"])))))
 
+(ert-deftest azure-browser-test-entries-highlight ()
+  "Apply FACE only to the first column when requested."
+  (let* ((entries (azure-browser--entries
+                   '(("vm" "Virtual machines"))
+                   'font-lock-keyword-face))
+         (row (cadr (car entries))))
+    (should (eq (get-text-property 0 'face (aref row 0))
+                'font-lock-keyword-face))
+    (should-not (get-text-property 0 'face (aref row 1)))))
+
+(ert-deftest azure-browser-test-render-highlights-navigation-columns ()
+  "Highlight subgroup and command names, but leave groups plain."
+  (azure-test--with-killed-buffers '("*Azure Test Highlight*")
+    (dolist (case '(("subgroups" . font-lock-keyword-face)
+                    ("commands" . font-lock-keyword-face)
+                    ("groups" . nil)))
+      (let ((level (intern (car case)))
+            (face (cdr case)))
+        (azure-browser--render "*Azure Test Highlight*" level "Name"
+                               '(("vm" "Virtual machines")))
+        (with-current-buffer "*Azure Test Highlight*"
+          (let ((cell (aref (cadr (car tabulated-list-entries)) 0)))
+            (if face
+                (should (eq (get-text-property 0 'face cell) face))
+              (should-not (get-text-property 0 'face cell)))))))))
+
 (ert-deftest azure-browser-test-render ()
   "Render items into a buffer with the expected format and level."
   (azure-test--with-killed-buffers '("*Azure Test Render*")

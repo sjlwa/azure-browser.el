@@ -554,13 +554,17 @@ Currently only `command' is used.")
 
 ;;;; 5. UI rendering
 
-(defun azure-browser--entries (items)
-  "Convert parsed ITEMS into tabulated-list entries."
+(defun azure-browser--entries (items &optional face)
+  "Convert parsed ITEMS into tabulated-list entries.
+When FACE is non-nil, apply it to the first column."
   (mapcar
    (lambda (item)
-     (list (car item)
-           (vector (car item)
-                   (cadr item))))
+     (let ((label (car item)))
+       (list (car item)
+             (vector (if face
+                         (propertize label 'face face)
+                       label)
+                     (cadr item)))))
    items))
 
 
@@ -585,7 +589,10 @@ Currently only `command' is used.")
    (vector
     (list title 22 t)
     (list "Description" 70 nil))
-   (azure-browser--entries items)))
+   (azure-browser--entries
+    items
+    (and (memq level '(subgroups commands))
+         'font-lock-keyword-face))))
 
 
 (defun azure-browser--argument-label (entry)
