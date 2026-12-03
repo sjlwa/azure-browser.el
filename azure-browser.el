@@ -347,6 +347,12 @@ Currently only `command' is used.")
 (defvar azure--browser-command-details nil
   "Parsed details for `azure--browser-selected-command'.")
 
+(defvar azure--browser-builder-arguments nil
+  "Argument entries included in the command builder.")
+
+(defvar azure--browser-builder-values nil
+  "Alist mapping argument primary names to entered values.")
+
 (defun azure-browser--in-details-p ()
   "Return non-nil when the browser is showing command details."
   (eq azure--browser-selection-type 'command))
@@ -355,7 +361,9 @@ Currently only `command' is used.")
   "Return the model to navigation mode."
   (setq azure--browser-selected-command nil
         azure--browser-selection-type nil
-        azure--browser-command-details nil))
+        azure--browser-command-details nil
+        azure--browser-builder-arguments nil
+        azure--browser-builder-values nil))
 
 (defun azure-browser--load ()
   "Load help data for the current navigation path."
@@ -369,10 +377,101 @@ Currently only `command' is used.")
          (append azure--browser-path
                  (list azure--browser-selected-command)))))
 
+(defun azure-browser--argument-primary-name (entry)
+  "Return the primary flag name for argument ENTRY."
+  (car (split-string (or (plist-get entry :name) "")
+                     "[ \t]+" t)))
+
+(defun azure-browser--argument-required-p (entry)
+  "Return non-nil when argument ENTRY is required."
+  (member "Required" (plist-get entry :tags)))
+
+(defun azure-browser--all-arguments ()
+  "Return all argument entries from the current command details."
+  (cl-loop for section in (plist-get azure--browser-command-details :arguments)
+           append (plist-get section :entries)))
+
+(defun azure-browser--find-argument (primary)
+  "Return the argument entry whose primary name is PRIMARY."
+  (cl-find primary (azure-browser--all-arguments)
+           :key #'azure-browser--argument-primary-name
+           :test #'equal))
+
+(defun azure-browser--builder-contains-p (primary)
+  "Return non-nil when PRIMARY is included in the builder."
+  (cl-some (lambda (entry)
+             (equal primary (azure-browser--argument-primary-name entry)))
+           azure--browser-builder-arguments))
+
+(defun azure-browser--builder-add-argument (entry)
+  "Add argument ENTRY to the builder unless it is already present."
+  (let ((primary (azure-browser--argument-primary-name entry)))
+    (unless (azure-browser--builder-contains-p primary)
+      (setq azure--browser-builder-arguments
+            (append azure--browser-builder-arguments (list entry))))))
+
+(defun azure-browser--builder-remove-argument (primary)
+  "Remove the argument named PRIMARY from the builder."
+  (setq azure--browser-builder-arguments
+        (cl-remove primary azure--browser-builder-arguments
+                   :key #'azure-browser--argument-primary-name
+                   :test #'equal))
+  (setq azure--browser-builder-values
+        (cl-remove primary azure--browser-builder-values
+                   :key #'car
+                   :test #'equal)))
+
+(defun azure-browser--builder-value (primary)
+  "Return the value entered for argument PRIMARY, or an empty string."
+  (or (cdr (assoc primary azure--browser-builder-values)) ""))
+
+(defun azure-browser--builder-set-value (primary value)
+  "Set the value for argument PRIMARY to VALUE."
+  (setq azure--browser-builder-values
+        (cl-remove primary azure--browser-builder-values
+                   :key #'car
+                   :test #'equal))
+  (unless (string-empty-p value)
+    (push (cons primary value) azure--browser-builder-values)))
+
+(defun azure-browser--builder-init ()
+  "Start the builder with the required arguments."
+  (setq azure--browser-builder-arguments
+        (cl-remove-if-not #'azure-browser--argument-required-p
+                          (azure-browser--all-arguments))
+        azure--browser-builder-values nil))
+
+(defun azure-browser--builder-reconcile ()
+  "Synchronize builder state with the current command details."
+  (let ((previous azure--browser-builder-arguments)
+        required
+        selected)
+    (dolist (entry (azure-browser--all-arguments))
+      (when (azure-browser--argument-required-p entry)
+        (push entry required)))
+
+    (dolist (entry previous)
+      (let* ((primary (azure-browser--argument-primary-name entry))
+             (current (azure-browser--find-argument primary)))
+        (when (and current
+                   (not (azure-browser--argument-required-p current)))
+          (push current selected))))
+
+    (setq azure--browser-builder-arguments
+          (append (nreverse required) (nreverse selected)))
+
+    (let ((valid (mapcar #'azure-browser--argument-primary-name
+                         azure--browser-builder-arguments)))
+      (setq azure--browser-builder-values
+            (cl-remove-if-not (lambda (pair) (member (car pair) valid))
+                              azure--browser-builder-values)))))
+
 (defun azure-browser--select-command (command)
-  "Select COMMAND and render its details."
+  "Select COMMAND and start its command builder."
   (setq azure--browser-selected-command command
-        azure--browser-selection-type 'command)
+        azure--browser-selection-type 'command
+        azure--browser-builder-arguments nil
+        azure--browser-builder-values nil)
   (condition-case err
       (azure-browser--refresh)
     (error
@@ -437,6 +536,8 @@ Currently only `command' is used.")
     (define-key map (kbd "RET") #'azure-browser-select)
     (define-key map (kbd "g") #'azure-browser-refresh)
     (define-key map (kbd "h") #'azure-browser-raw-help)
+    (define-key map (kbd "c") #'azure-browser-copy-command)
+    (define-key map (kbd "d") #'azure-browser-remove-argument)
     (define-key map (kbd "q") #'quit-window)
     (define-key map (kbd "C-<backspace>") #'azure-browser-back)
     (define-key map (kbd "C-c C-b") #'azure-browser-back)
@@ -510,8 +611,9 @@ Emit a heading row for each non-empty section followed by its arguments."
                 entries)
           (cl-incf index)
           (dolist (item items)
-            (let ((label (azure-browser--argument-label item)))
-              (push (list (list 'argument index)
+            (let ((label (azure-browser--argument-label item))
+                  (primary (azure-browser--argument-primary-name item)))
+              (push (list (list 'argument index primary)
                           (vector (if (string-prefix-p "--" label)
                                       (concat "   " label)
                                     label)
@@ -540,24 +642,50 @@ Emit each example text followed by its command, indented by three spaces."
     (nreverse entries)))
 
 
+(defun azure-browser--builder-entries ()
+  "Return tabulated-list entries for the command builder."
+  (let (entries)
+    (push (list '(builder-command)
+                (vector (or (plist-get azure--browser-command-details :full-name)
+                            (azure-browser--context))
+                        ""))
+          entries)
+    (push (list '(builder-spacer)
+                (vector "" ""))
+          entries)
+
+    (dolist (entry azure--browser-builder-arguments)
+      (let* ((primary (azure-browser--argument-primary-name entry))
+             (label (azure-browser--argument-label entry)))
+        (push (list (list 'builder-argument primary)
+                    (vector (if (string-prefix-p "--" label)
+                                (concat "   " label)
+                              label)
+                            (azure-browser--builder-value primary)))
+              entries)))
+
+    (nreverse entries)))
+
+
+(defun azure-browser--render-builder ()
+  "Render the command builder in the top buffer."
+  (azure-browser--render-table
+   azure-browser--groups-buffer
+   'builder
+   (vector
+    (list "Argument" 35 nil)
+    (list "Value" 65 nil))
+   (azure-browser--builder-entries)))
+
+
 (defun azure-browser--render-command-details ()
-  "Render the selected command details in the three browser buffers."
+  "Render the command builder and reference details."
   (let* ((details azure--browser-command-details)
-         (full-name (or (plist-get details :full-name)
-                        (azure-browser--context)))
-         (description (or (plist-get details :description) ""))
          (sections (plist-get details :arguments))
          (examples (plist-get details :examples)))
 
-    ;; Top: selected command.
-    (azure-browser--render-table
-     azure-browser--groups-buffer
-     'command
-     (vector
-      (list "Command" 30 t)
-      (list "Description" 70 nil))
-     (list (list full-name
-                 (vector full-name description))))
+    ;; Top: command builder.
+    (azure-browser--render-builder)
 
     ;; Bottom left: argument categories and entries.
     (azure-browser--render-table
@@ -611,6 +739,7 @@ Emit each example text followed by its command, indented by three spaces."
 (defun azure-browser--refresh-details ()
   "Load and render details for the selected command."
   (azure-browser--load-details)
+  (azure-browser--builder-reconcile)
   (azure-browser--render-command-details))
 
 
@@ -636,6 +765,77 @@ Emit each example text followed by its command, indented by three spaces."
 
 ;;;; 6. Selection/actions
 
+(defun azure-browser--builder-edit-value (primary)
+  "Prompt for and store the value of argument PRIMARY."
+  (let* ((entry (azure-browser--find-argument primary))
+         (label (if entry
+                    (azure-browser--argument-label entry)
+                  primary))
+         (value (read-string (format "Value for %s: " label)
+                             (azure-browser--builder-value primary))))
+    (azure-browser--builder-set-value primary value)
+    (azure-browser--render-builder)
+    value))
+
+(defun azure-browser--builder-select-reference (primary)
+  "Toggle or edit the argument named PRIMARY from the reference list."
+  (let ((entry (azure-browser--find-argument primary)))
+    (unless entry
+      (user-error "Argument not found: %s" primary))
+    (cond
+     ((not (azure-browser--builder-contains-p primary))
+      (azure-browser--builder-add-argument entry)
+      (azure-browser--builder-edit-value primary))
+
+     ((azure-browser--argument-required-p entry)
+      (azure-browser--builder-edit-value primary))
+
+     (t
+      (azure-browser--builder-remove-argument primary)
+      (azure-browser--render-builder)
+      (message "Removed %s" primary)))))
+
+(defun azure-browser--builder-command-string ()
+  "Return the command string built from the current builder state."
+  (let ((parts (list (or (plist-get azure--browser-command-details :full-name)
+                         (azure-browser--context)))))
+    (dolist (entry azure--browser-builder-arguments)
+      (let* ((primary (azure-browser--argument-primary-name entry))
+             (value (azure-browser--builder-value primary)))
+        (setq parts (append parts (list primary)))
+        (unless (string-empty-p value)
+          (setq parts (append parts
+                              (list (shell-quote-argument value)))))))
+    (string-join parts " ")))
+
+(defun azure-browser-copy-command ()
+  "Copy the command under construction and show it."
+  (interactive)
+  (unless (eq azure-browser--level 'builder)
+    (user-error "Not in the command builder"))
+  (let ((command (azure-browser--builder-command-string)))
+    (kill-new command)
+    (message "%s" command)
+    command))
+
+(defun azure-browser-remove-argument ()
+  "Remove the selected optional argument from the builder."
+  (interactive)
+  (unless (eq azure-browser--level 'builder)
+    (user-error "Not in the command builder"))
+  (let* ((id (tabulated-list-get-id))
+         (primary (and (listp id)
+                       (eq (car id) 'builder-argument)
+                       (cadr id)))
+         (entry (and primary (azure-browser--find-argument primary))))
+    (unless entry
+      (user-error "No argument selected"))
+    (when (azure-browser--argument-required-p entry)
+      (user-error "Required argument cannot be removed: %s" primary))
+    (azure-browser--builder-remove-argument primary)
+    (azure-browser--render-builder)
+    (message "Removed %s" primary)))
+
 (defun azure-browser-select ()
   "Perform the action associated with the selected entry."
   (interactive)
@@ -653,6 +853,27 @@ Emit each example text followed by its command, indented by three spaces."
       ('groups
        (message "Current context: %s"
                 (azure-browser--context)))
+
+      ('builder
+       (let ((id (tabulated-list-get-id)))
+         (pcase (car-safe id)
+           ('builder-argument
+            (azure-browser--builder-edit-value (cadr id)))
+           ('builder-command
+            (message "Current command: %s"
+                     (or (plist-get azure--browser-command-details :full-name)
+                         (azure-browser--context))))
+           (_
+            (message "No action for this row")))))
+
+      ('arguments
+       (let ((id (tabulated-list-get-id)))
+         (if (eq (car-safe id) 'argument)
+             (azure-browser--builder-select-reference (nth 2 id))
+           (message "No action for section heading"))))
+
+      ('examples
+       (message "No action for examples"))
 
       (_
        (user-error "Unknown browser buffer")))))

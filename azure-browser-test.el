@@ -426,6 +426,8 @@ Examples
         (azure--browser-selected-command nil)
         (azure--browser-selection-type nil)
         (azure--browser-command-details nil)
+        (azure--browser-builder-arguments '((:name "--old")))
+        (azure--browser-builder-values '(("--old" . "x")))
         (refreshes 0))
     (cl-letf (((symbol-function 'azure-browser--refresh)
                (lambda () (cl-incf refreshes))))
@@ -433,6 +435,8 @@ Examples
       (should (equal azure--browser-path '("vm")))
       (should (equal azure--browser-selected-command "create"))
       (should (eq azure--browser-selection-type 'command))
+      (should-not azure--browser-builder-arguments)
+      (should-not azure--browser-builder-values)
       (should (= refreshes 1)))))
 
 (ert-deftest azure-browser-test-select-command-error-clears-selection ()
@@ -452,13 +456,17 @@ Examples
   (let ((azure--browser-path '("vm"))
         (azure--browser-selected-command "show")
         (azure--browser-selection-type 'command)
-        (azure--browser-command-details '(:name "show")))
+        (azure--browser-command-details '(:name "show"))
+        (azure--browser-builder-arguments '((:name "--name")))
+        (azure--browser-builder-values '(("--name" . "my-vm"))))
     (cl-letf (((symbol-function 'azure-browser-refresh) #'ignore))
       (azure-browser--navigate "create")
       (should (equal azure--browser-path '("vm" "create")))
       (should-not azure--browser-selected-command)
       (should-not azure--browser-selection-type)
-      (should-not azure--browser-command-details))))
+      (should-not azure--browser-command-details)
+      (should-not azure--browser-builder-arguments)
+      (should-not azure--browser-builder-values))))
 
 (ert-deftest azure-browser-test-back-clears-details ()
   "Going back in details mode returns to navigation without moving up."
@@ -466,6 +474,8 @@ Examples
         (azure--browser-selected-command "create")
         (azure--browser-selection-type 'command)
         (azure--browser-command-details '(:name "create"))
+        (azure--browser-builder-arguments '((:name "--name")))
+        (azure--browser-builder-values '(("--name" . "my-vm")))
         (refreshes 0))
     (cl-letf (((symbol-function 'azure-browser-refresh)
                (lambda () (cl-incf refreshes))))
@@ -474,6 +484,8 @@ Examples
       (should-not azure--browser-selected-command)
       (should-not azure--browser-selection-type)
       (should-not azure--browser-command-details)
+      (should-not azure--browser-builder-arguments)
+      (should-not azure--browser-builder-values)
       (should (= refreshes 1)))))
 
 (ert-deftest azure-browser-test-reset-clears-selection ()
@@ -481,13 +493,17 @@ Examples
   (let ((azure--browser-path '("vm"))
         (azure--browser-selected-command "create")
         (azure--browser-selection-type 'command)
-        (azure--browser-command-details '(:name "create")))
+        (azure--browser-command-details '(:name "create"))
+        (azure--browser-builder-arguments '((:name "--name")))
+        (azure--browser-builder-values '(("--name" . "my-vm"))))
     (cl-letf (((symbol-function 'azure-browser-refresh) #'ignore))
       (azure-browser-reset)
       (should-not azure--browser-path)
       (should-not azure--browser-selected-command)
       (should-not azure--browser-selection-type)
-      (should-not azure--browser-command-details))))
+      (should-not azure--browser-command-details)
+      (should-not azure--browser-builder-arguments)
+      (should-not azure--browser-builder-values))))
 
 (ert-deftest azure-browser-test-refresh-reloads-details ()
   "Refresh reloads and renders details while in details mode."
@@ -559,10 +575,10 @@ Examples
             :entries ((:name "--output" :tags nil :description "Output."))))))
     (should (equal (azure-browser--argument-entries sections)
                    '(((section 0) ["Arguments" ""])
-                     ((argument 1) ["   --name [Required]" "Name."])
-                     ((argument 2) ["   --count" "Count."])
+                     ((argument 1 "--name") ["   --name [Required]" "Name."])
+                     ((argument 2 "--count") ["   --count" "Count."])
                      ((section 3) ["Global Arguments" ""])
-                     ((argument 4) ["   --output" "Output."]))))))
+                     ((argument 4 "--output") ["   --output" "Output."]))))))
 
 (ert-deftest azure-browser-test-argument-entries-empty ()
   "Omit empty argument sections and placeholders."
@@ -575,7 +591,7 @@ Examples
                      :entries ((:name "--name" :tags nil
                                 :description "Name.")))))
                  '(((section 0) ["Arguments" ""])
-                   ((argument 1) ["   --name" "Name."])))))
+                   ((argument 1 "--name") ["   --name" "Name."])))))
 
 (ert-deftest azure-browser-test-example-entries ()
   "Build single-column example text and command rows."
@@ -592,29 +608,37 @@ Examples
                  '(((command 0) ["   C1"])))))
 
 (ert-deftest azure-browser-test-render-command-details ()
-  "Render command, arguments and examples into the three buffers."
+  "Render the builder, argument reference and examples into the buffers."
   (azure-test--with-killed-buffers
       (list azure-browser--groups-buffer
             azure-browser--subgroups-buffer
             azure-browser--commands-buffer)
-    (let ((azure--browser-command-details
-           '(:name "create"
-             :full-name "az vm create"
-             :description "Create a VM."
-             :arguments
-             ((:section "Arguments"
-               :entries ((:name "--name" :tags ("Required")
-                          :description "Name."))))
-             :examples ((:title "Create." :command "az vm create")))))
+    (let* ((argument '(:name "--name" :tags ("Required")
+                       :description "Name."))
+           (azure--browser-command-details
+            (list :name "create"
+                  :full-name "az vm create"
+                  :description "Create a VM."
+                  :arguments
+                  (list (list :section "Arguments"
+                              :entries (list argument)))
+                  :examples
+                  (list (list :title "Create."
+                              :command "az vm create"))))
+           (azure--browser-builder-arguments (list argument))
+           (azure--browser-builder-values '(("--name" . "my-vm"))))
       (azure-browser--render-command-details)
 
       (with-current-buffer azure-browser--groups-buffer
-        (should (eq azure-browser--level 'command))
+        (should (eq azure-browser--level 'builder))
         (should (equal tabulated-list-format
-                       (vector '("Command" 30 t)
-                               '("Description" 70 nil))))
+                       (vector '("Argument" 35 nil)
+                               '("Value" 65 nil))))
         (should (equal tabulated-list-entries
-                       '(("az vm create" ["az vm create" "Create a VM."]))))
+                       '(((builder-command) ["az vm create" ""])
+                         ((builder-spacer) ["" ""])
+                         ((builder-argument "--name")
+                          ["   --name [Required]" "my-vm"]))))
         (should (string-match-p "az vm create" (buffer-string))))
 
       (with-current-buffer azure-browser--subgroups-buffer
@@ -624,15 +648,208 @@ Examples
                                '("Description" 70 nil))))
         (should (equal tabulated-list-entries
                        '(((section 0) ["Arguments" ""])
-                         ((argument 1) ["   --name [Required]" "Name."])))))
+                         ((argument 1 "--name")
+                          ["   --name [Required]" "Name."])))))
 
-      (with-current-buffer azure-browser--commands-buffer
+       (with-current-buffer azure-browser--commands-buffer
         (should (eq azure-browser--level 'examples))
         (should (equal tabulated-list-format
                        (vector '("Example" 70 nil))))
         (should (equal tabulated-list-entries
                        '(((example 0) ["Create."])
                          ((command 0) ["   az vm create"]))))))))
+
+
+;;;; Command builder
+
+(ert-deftest azure-browser-test-builder-init-required ()
+  "The builder starts with required arguments only."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (optional '(:name "--image" :tags nil :description "Image."))
+         (azure--browser-command-details
+          (list :arguments
+                (list (list :section "Arguments"
+                            :entries (list optional required))))))
+    (azure-browser--builder-init)
+    (should (equal azure--browser-builder-arguments (list required)))
+    (should-not azure--browser-builder-values)))
+
+(ert-deftest azure-browser-test-builder-reconcile ()
+  "Reconcile keeps required and selected arguments and prunes values."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (optional '(:name "--image" :tags nil :description "Image."))
+         (missing '(:name "--gone" :tags nil :description "Gone."))
+         (azure--browser-command-details
+          (list :arguments
+                (list (list :section "Arguments"
+                            :entries (list optional required)))))
+         (azure--browser-builder-arguments (list required optional missing))
+         (azure--browser-builder-values
+          '(("--name" . "my-vm")
+            ("--image" . "Ubuntu")
+            ("--gone" . "x"))))
+    (azure-browser--builder-reconcile)
+    (should (equal (mapcar #'azure-browser--argument-primary-name
+                           azure--browser-builder-arguments)
+                   '("--name" "--image")))
+    (should (equal azure--browser-builder-values
+                   '(("--name" . "my-vm")
+                     ("--image" . "Ubuntu"))))))
+
+(ert-deftest azure-browser-test-builder-entries ()
+  "Builder entries include command, spacer, arguments and values."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (optional '(:name "--image" :tags nil :description "Image."))
+         (azure--browser-command-details '(:full-name "az vm create"))
+         (azure--browser-builder-arguments (list required optional))
+         (azure--browser-builder-values
+          '(("--name" . "my-vm")
+            ("--image" . "Ubuntu 22.04"))))
+    (should (equal (azure-browser--builder-entries)
+                   '(((builder-command) ["az vm create" ""])
+                     ((builder-spacer) ["" ""])
+                     ((builder-argument "--name")
+                      ["   --name -n [Required]" "my-vm"])
+                     ((builder-argument "--image")
+                      ["   --image" "Ubuntu 22.04"]))))))
+
+(ert-deftest azure-browser-test-builder-command-string ()
+  "Build the command with shell-quoted values and valueless flags."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (image '(:name "--image" :tags nil :description "Image."))
+         (flag '(:name "--no-wait" :tags nil :description "Wait."))
+         (azure--browser-command-details '(:full-name "az vm create"))
+         (azure--browser-builder-arguments (list required image flag))
+         (azure--browser-builder-values
+          '(("--name" . "my vm")
+            ("--image" . "Ubuntu 22.04"))))
+    (should (equal (azure-browser--builder-command-string)
+                   (concat "az vm create --name "
+                           (shell-quote-argument "my vm")
+                           " --image "
+                           (shell-quote-argument "Ubuntu 22.04")
+                           " --no-wait")))))
+
+(ert-deftest azure-browser-test-builder-edit-value ()
+  "Editing a builder value prompts and stores the result."
+  (azure-test--with-killed-buffers (list azure-browser--groups-buffer)
+    (let* ((required '(:name "--name -n" :tags ("Required")
+                       :description "Name."))
+           (azure--browser-command-details
+            (list :full-name "az vm create"
+                  :arguments
+                  (list (list :section "Arguments"
+                              :entries (list required)))))
+           (azure--browser-builder-arguments (list required))
+           (azure--browser-builder-values nil)
+           prompt)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (text &optional initial _input)
+                   (setq prompt (list text initial))
+                   "my-vm")))
+        (should (equal (azure-browser--builder-edit-value "--name")
+                       "my-vm")))
+      (should (equal (cdr (assoc "--name" azure--browser-builder-values))
+                     "my-vm"))
+      (should (string-match-p "Value for --name -n \\[Required\\]"
+                              (car prompt))))))
+
+(ert-deftest azure-browser-test-builder-select-reference ()
+  "Selecting optional arguments toggles them; required ones only edit."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (optional '(:name "--image" :tags nil :description "Image."))
+         (azure--browser-command-details
+          (list :arguments
+                (list (list :section "Arguments"
+                            :entries (list required optional)))))
+         (azure--browser-builder-arguments (list required))
+         (azure--browser-builder-values nil)
+         message-text)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) "Ubuntu"))
+              ((symbol-function 'azure-browser--render-builder) #'ignore)
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (setq message-text (apply #'format fmt args)))))
+      (azure-browser--builder-select-reference "--image")
+      (should (azure-browser--builder-contains-p "--image"))
+      (should (equal (azure-browser--builder-value "--image") "Ubuntu"))
+      (azure-browser--builder-select-reference "--image")
+      (should-not (azure-browser--builder-contains-p "--image"))
+      (should (equal message-text "Removed --image"))
+      (azure-browser--builder-select-reference "--name")
+      (should (azure-browser--builder-contains-p "--name"))
+      (should (equal (azure-browser--builder-value "--name") "Ubuntu")))))
+
+(ert-deftest azure-browser-test-select-builder-argument ()
+  "RET on a builder argument edits its value."
+  (let ((azure-browser--level 'builder)
+        edited)
+    (cl-letf (((symbol-function 'tabulated-list-get-id)
+               (lambda () '(builder-argument "--name")))
+              ((symbol-function 'azure-browser--builder-edit-value)
+               (lambda (primary) (setq edited primary))))
+      (azure-browser-select)
+      (should (equal edited "--name")))))
+
+(ert-deftest azure-browser-test-select-reference-argument ()
+  "RET on an argument reference delegates to the builder toggle."
+  (let ((azure-browser--level 'arguments)
+        selected)
+    (cl-letf (((symbol-function 'tabulated-list-get-id)
+               (lambda () '(argument 3 "--image")))
+              ((symbol-function 'azure-browser--builder-select-reference)
+               (lambda (primary) (setq selected primary))))
+      (azure-browser-select)
+      (should (equal selected "--image")))))
+
+(ert-deftest azure-browser-test-remove-argument ()
+  "d removes optional builder arguments but not required ones."
+  (let* ((optional '(:name "--image" :tags nil :description "Image."))
+         (required '(:name "--name" :tags ("Required") :description "Name."))
+         (azure--browser-command-details
+          (list :arguments
+                (list (list :section "Arguments"
+                            :entries (list required optional)))))
+         (azure--browser-builder-arguments (list required optional))
+         (azure--browser-builder-values '(("--image" . "Ubuntu")))
+         (azure-browser--level 'builder))
+    (cl-letf (((symbol-function 'tabulated-list-get-id)
+               (lambda () '(builder-argument "--image")))
+              ((symbol-function 'azure-browser--render-builder) #'ignore)
+              ((symbol-function 'message) #'ignore))
+      (azure-browser-remove-argument)
+      (should-not (azure-browser--builder-contains-p "--image")))
+    (cl-letf (((symbol-function 'tabulated-list-get-id)
+               (lambda () '(builder-argument "--name")))
+              ((symbol-function 'azure-browser--render-builder) #'ignore))
+      (should-error (azure-browser-remove-argument) :type 'user-error)
+      (should (azure-browser--builder-contains-p "--name")))))
+
+(ert-deftest azure-browser-test-copy-command ()
+  "c copies and shows the command under construction."
+  (let* ((required '(:name "--name -n" :tags ("Required")
+                     :description "Name."))
+         (azure--browser-command-details '(:full-name "az vm create"))
+         (azure--browser-builder-arguments (list required))
+         (azure--browser-builder-values '(("--name" . "my-vm")))
+         (azure-browser--level 'builder)
+         copied
+         message-text)
+    (cl-letf (((symbol-function 'kill-new)
+               (lambda (string) (setq copied string)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (setq message-text (apply #'format fmt args)))))
+      (should (equal (azure-browser-copy-command)
+                     "az vm create --name my-vm")))
+    (should (equal copied "az vm create --name my-vm"))
+    (should (equal message-text "az vm create --name my-vm"))))
 
 (ert-deftest azure-browser-test-refresh-dispatches-by-mode ()
   "Refresh chooses navigation or details rendering."
@@ -867,6 +1084,10 @@ Examples
               #'azure-browser-refresh))
   (should (eq (lookup-key azure-browser-mode-map (kbd "h"))
               #'azure-browser-raw-help))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "c"))
+              #'azure-browser-copy-command))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "d"))
+              #'azure-browser-remove-argument))
   (should (eq (lookup-key azure-browser-mode-map (kbd "q"))
               #'quit-window))
   (should (eq (lookup-key azure-browser-mode-map (kbd "C-c C-b"))
