@@ -618,13 +618,18 @@ with a blank row between sections."
                 entries)
           (cl-incf index)
           (dolist (item items)
-            (let ((label (azure-browser--argument-label item))
-                  (primary (azure-browser--argument-primary-name item)))
+            (let* ((primary (azure-browser--argument-primary-name item))
+                   (label (azure-browser--argument-label item))
+                   (display (if (string-prefix-p "--" label)
+                                (concat "   " label)
+                              label))
+                   (description (or (plist-get item :description) "")))
+              (when (or (azure-browser--argument-required-p item)
+                        (azure-browser--builder-contains-p primary))
+                (setq display
+                      (propertize display 'face 'font-lock-keyword-face)))
               (push (list (list 'argument index primary)
-                          (vector (if (string-prefix-p "--" label)
-                                      (concat "   " label)
-                                    label)
-                                  (or (plist-get item :description) "")))
+                          (vector display description))
                     entries))
             (cl-incf index)))))
     (nreverse entries)))
@@ -692,23 +697,28 @@ with a blank row between examples."
    (azure-browser--builder-entries)))
 
 
+(defun azure-browser--render-arguments-reference ()
+  "Render the argument reference for the selected command."
+  (azure-browser--render-table
+   azure-browser--subgroups-buffer
+   'arguments
+   (vector
+    (list "Argument" 30 nil)
+    (list "Description" 70 nil))
+   (azure-browser--argument-entries
+    (plist-get azure--browser-command-details :arguments))))
+
+
 (defun azure-browser--render-command-details ()
   "Render the command builder and reference details."
   (let* ((details azure--browser-command-details)
-         (sections (plist-get details :arguments))
          (examples (plist-get details :examples)))
 
     ;; Top: command builder.
     (azure-browser--render-builder)
 
     ;; Bottom left: argument categories and entries.
-    (azure-browser--render-table
-     azure-browser--subgroups-buffer
-     'arguments
-     (vector
-      (list "Argument" 30 nil)
-      (list "Description" 70 nil))
-     (azure-browser--argument-entries sections))
+    (azure-browser--render-arguments-reference)
 
     ;; Bottom right: examples.
     (azure-browser--render-table
@@ -779,14 +789,18 @@ with a blank row between examples."
 
 ;;;; 6. Selection/actions
 
-(defun azure-browser--builder-edit-value (primary)
-  "Prompt for and store the value of argument PRIMARY."
+(defun azure-browser--builder-read-value (primary)
+  "Read a value for argument PRIMARY without changing builder state."
   (let* ((entry (azure-browser--find-argument primary))
          (label (if entry
                     (azure-browser--argument-label entry)
-                  primary))
-         (value (read-string (format "Value for %s: " label)
-                             (azure-browser--builder-value primary))))
+                  primary)))
+    (read-string (format "Value for %s: " label)
+                 (azure-browser--builder-value primary))))
+
+(defun azure-browser--builder-edit-value (primary)
+  "Prompt for and store the value of argument PRIMARY."
+  (let ((value (azure-browser--builder-read-value primary)))
     (azure-browser--builder-set-value primary value)
     (azure-browser--render-builder)
     value))
@@ -798,8 +812,11 @@ with a blank row between examples."
       (user-error "Argument not found: %s" primary))
     (cond
      ((not (azure-browser--builder-contains-p primary))
-      (azure-browser--builder-add-argument entry)
-      (azure-browser--builder-edit-value primary))
+      (let ((value (azure-browser--builder-read-value primary)))
+        (azure-browser--builder-add-argument entry)
+        (azure-browser--builder-set-value primary value)
+        (azure-browser--render-builder)
+        (azure-browser--render-arguments-reference)))
 
      ((azure-browser--argument-required-p entry)
       (azure-browser--builder-edit-value primary))
@@ -807,6 +824,7 @@ with a blank row between examples."
      (t
       (azure-browser--builder-remove-argument primary)
       (azure-browser--render-builder)
+      (azure-browser--render-arguments-reference)
       (message "Removed %s" primary)))))
 
 (defun azure-browser--builder-command-string ()
@@ -848,6 +866,7 @@ with a blank row between examples."
       (user-error "Required argument cannot be removed: %s" primary))
     (azure-browser--builder-remove-argument primary)
     (azure-browser--render-builder)
+    (azure-browser--render-arguments-reference)
     (message "Removed %s" primary)))
 
 (defun azure-browser-select ()

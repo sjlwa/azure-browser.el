@@ -572,7 +572,8 @@ Examples
             :entries ((:name "--name" :tags ("Required") :description "Name.")
                       (:name "--count" :tags nil :description "Count.")))
            (:section "Global Arguments"
-            :entries ((:name "--output" :tags nil :description "Output."))))))
+            :entries ((:name "--output" :tags nil :description "Output.")))))
+        (azure--browser-builder-arguments nil))
     (should (equal (azure-browser--argument-entries sections)
                    '(((section 0) ["Arguments" ""])
                      ((argument 1 "--name") ["   --name [Required]" "Name."])
@@ -583,16 +584,58 @@ Examples
 
 (ert-deftest azure-browser-test-argument-entries-empty ()
   "Omit empty argument sections and placeholders."
-  (should-not (azure-browser--argument-entries nil))
-  (should-not (azure-browser--argument-entries
-               '((:section "Arguments" :entries nil))))
-  (should (equal (azure-browser--argument-entries
-                  '((:section "Empty" :entries nil)
-                    (:section "Arguments"
-                     :entries ((:name "--name" :tags nil
-                                :description "Name.")))))
-                 '(((section 0) ["Arguments" ""])
-                   ((argument 1 "--name") ["   --name" "Name."])))))
+  (let ((azure--browser-builder-arguments nil))
+    (should-not (azure-browser--argument-entries nil))
+    (should-not (azure-browser--argument-entries
+                 '((:section "Arguments" :entries nil))))
+    (should (equal (azure-browser--argument-entries
+                    '((:section "Empty" :entries nil)
+                      (:section "Arguments"
+                       :entries ((:name "--name" :tags nil
+                                  :description "Name.")))))
+                   '(((section 0) ["Arguments" ""])
+                     ((argument 1 "--name") ["   --name" "Name."]))))))
+
+(ert-deftest azure-browser-test-argument-entries-highlight-active ()
+  "Highlight active builder argument names with a builtin face."
+  (let* ((active '(:name "--name" :tags ("Required") :description "Name."))
+         (inactive '(:name "--image" :tags nil :description "Image."))
+         (sections
+          (list (list :section "Arguments"
+                      :entries (list active inactive))))
+         (azure--browser-builder-arguments (list active))
+         (entries (azure-browser--argument-entries sections))
+         (active-row (nth 1 entries))
+         (inactive-row (nth 2 entries)))
+    (should (eq (get-text-property 0 'face (aref (cadr active-row) 0))
+                'font-lock-keyword-face))
+    (should-not (get-text-property 0 'face (aref (cadr active-row) 1)))
+    (should-not (get-text-property 0 'face (aref (cadr inactive-row) 0)))
+    (should-not (get-text-property 0 'face (aref (cadr inactive-row) 1)))))
+
+(ert-deftest azure-browser-test-argument-entries-highlight-required-and-selected ()
+  "Highlight required arguments from the start and selected optionals."
+  (let* ((required '(:name "--name" :tags ("Required") :description "Name."))
+         (optional '(:name "--image" :tags nil :description "Image."))
+         (sections
+          (list (list :section "Arguments"
+                      :entries (list required optional)))))
+    (let* ((azure--browser-builder-arguments nil)
+           (entries (azure-browser--argument-entries sections)))
+      (should (eq (get-text-property
+                   0 'face (aref (cadr (nth 1 entries)) 0))
+                  'font-lock-keyword-face))
+      (should-not (get-text-property
+                   0 'face (aref (cadr (nth 2 entries)) 0))))
+
+    (let* ((azure--browser-builder-arguments (list required optional))
+           (entries (azure-browser--argument-entries sections)))
+      (should (eq (get-text-property
+                   0 'face (aref (cadr (nth 1 entries)) 0))
+                  'font-lock-keyword-face))
+      (should (eq (get-text-property
+                   0 'face (aref (cadr (nth 2 entries)) 0))
+                  'font-lock-keyword-face)))))
 
 (ert-deftest azure-browser-test-example-entries ()
   "Build single-column example text and command rows."
@@ -651,7 +694,11 @@ Examples
         (should (equal tabulated-list-entries
                        '(((section 0) ["Arguments" ""])
                          ((argument 1 "--name")
-                          ["   --name [Required]" "Name."])))))
+                          ["   --name [Required]" "Name."]))))
+        (should (eq (get-text-property
+                     0 'face
+                     (aref (cadr (nth 1 tabulated-list-entries)) 0))
+                     'font-lock-keyword-face)))
 
        (with-current-buffer azure-browser--commands-buffer
         (should (eq azure-browser--level 'examples))
@@ -771,22 +818,55 @@ Examples
                             :entries (list required optional)))))
          (azure--browser-builder-arguments (list required))
          (azure--browser-builder-values nil)
+         (argument-renders 0)
          message-text)
     (cl-letf (((symbol-function 'read-string)
                (lambda (&rest _) "Ubuntu"))
               ((symbol-function 'azure-browser--render-builder) #'ignore)
+              ((symbol-function 'azure-browser--render-arguments-reference)
+               (lambda () (cl-incf argument-renders)))
               ((symbol-function 'message)
                (lambda (fmt &rest args)
                  (setq message-text (apply #'format fmt args)))))
       (azure-browser--builder-select-reference "--image")
       (should (azure-browser--builder-contains-p "--image"))
       (should (equal (azure-browser--builder-value "--image") "Ubuntu"))
+      (should (= argument-renders 1))
       (azure-browser--builder-select-reference "--image")
       (should-not (azure-browser--builder-contains-p "--image"))
       (should (equal message-text "Removed --image"))
+      (should (= argument-renders 2))
       (azure-browser--builder-select-reference "--name")
       (should (azure-browser--builder-contains-p "--name"))
-      (should (equal (azure-browser--builder-value "--name") "Ubuntu")))))
+      (should (equal (azure-browser--builder-value "--name") "Ubuntu"))
+      (should (= argument-renders 2)))))
+
+(ert-deftest azure-browser-test-builder-select-reference-abort ()
+  "Aborting the value prompt leaves optional arguments out of the builder."
+  (let* ((optional '(:name "--image" :tags nil :description "Image."))
+         (azure--browser-command-details
+          (list :arguments
+                (list (list :section "Arguments"
+                            :entries (list optional)))))
+         (azure--browser-builder-arguments nil)
+         (azure--browser-builder-values nil)
+         (argument-renders 0)
+         (builder-renders 0))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (signal 'quit nil)))
+              ((symbol-function 'azure-browser--render-builder)
+               (lambda () (cl-incf builder-renders)))
+              ((symbol-function 'azure-browser--render-arguments-reference)
+               (lambda () (cl-incf argument-renders))))
+      (should (condition-case nil
+                  (progn
+                    (azure-browser--builder-select-reference "--image")
+                    nil)
+                (quit t)))
+      (should-not (azure-browser--builder-contains-p "--image"))
+      (should-not (assoc "--image" azure--browser-builder-values))
+      (should (= builder-renders 0))
+      (should (= argument-renders 0)))))
 
 (ert-deftest azure-browser-test-select-builder-argument ()
   "RET on a builder argument edits its value."
@@ -836,18 +916,25 @@ Examples
                             :entries (list required optional)))))
          (azure--browser-builder-arguments (list required optional))
          (azure--browser-builder-values '(("--image" . "Ubuntu")))
-         (azure-browser--level 'builder))
+         (azure-browser--level 'builder)
+         (argument-renders 0))
     (cl-letf (((symbol-function 'tabulated-list-get-id)
                (lambda () '(builder-argument "--image")))
               ((symbol-function 'azure-browser--render-builder) #'ignore)
+              ((symbol-function 'azure-browser--render-arguments-reference)
+               (lambda () (cl-incf argument-renders)))
               ((symbol-function 'message) #'ignore))
       (azure-browser-remove-argument)
-      (should-not (azure-browser--builder-contains-p "--image")))
+      (should-not (azure-browser--builder-contains-p "--image"))
+      (should (= argument-renders 1)))
     (cl-letf (((symbol-function 'tabulated-list-get-id)
                (lambda () '(builder-argument "--name")))
-              ((symbol-function 'azure-browser--render-builder) #'ignore))
+              ((symbol-function 'azure-browser--render-builder) #'ignore)
+              ((symbol-function 'azure-browser--render-arguments-reference)
+               (lambda () (cl-incf argument-renders))))
       (should-error (azure-browser-remove-argument) :type 'user-error)
-      (should (azure-browser--builder-contains-p "--name")))))
+      (should (azure-browser--builder-contains-p "--name"))
+      (should (= argument-renders 1)))))
 
 (ert-deftest azure-browser-test-copy-command ()
   "c copies and shows the command under construction."
