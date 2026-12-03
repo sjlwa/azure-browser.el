@@ -578,14 +578,18 @@ Examples
                    ((argument 1) ["   --name" "Name."])))))
 
 (ert-deftest azure-browser-test-example-entries ()
-  "Build example rows and an empty placeholder."
+  "Build single-column example text and command rows."
   (should (equal (azure-browser--example-entries
                   '((:title "T1" :command "C1")
                     (:title "T2" :command "C2")))
-                 '(((example 0) ["T1" "C1"])
-                   ((example 1) ["T2" "C2"]))))
-  (should (equal (azure-browser--example-entries nil)
-                 '((no-examples ["(no examples)" ""])))))
+                 '(((example 0) ["T1"])
+                   ((command 0) ["   C1"])
+                   ((example 1) ["T2"])
+                   ((command 1) ["   C2"]))))
+  (should-not (azure-browser--example-entries nil))
+  (should (equal (azure-browser--example-entries
+                  '((:title "" :command "C1")))
+                 '(((command 0) ["   C1"])))))
 
 (ert-deftest azure-browser-test-render-command-details ()
   "Render command, arguments and examples into the three buffers."
@@ -624,8 +628,11 @@ Examples
 
       (with-current-buffer azure-browser--commands-buffer
         (should (eq azure-browser--level 'examples))
-        (should (equal (mapcar #'cadr tabulated-list-entries)
-                       '(["Create." "az vm create"])))))))
+        (should (equal tabulated-list-format
+                       (vector '("Example" 70 nil))))
+        (should (equal tabulated-list-entries
+                       '(((example 0) ["Create."])
+                         ((command 0) ["   az vm create"]))))))))
 
 (ert-deftest azure-browser-test-refresh-dispatches-by-mode ()
   "Refresh chooses navigation or details rendering."

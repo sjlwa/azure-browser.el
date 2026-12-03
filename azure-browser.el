@@ -522,19 +522,22 @@ Emit a heading row for each non-empty section followed by its arguments."
 
 
 (defun azure-browser--example-entries (examples)
-  "Convert EXAMPLES into tabulated-list entries."
-  (if (not examples)
-      (list (list 'no-examples
-                  (vector "(no examples)" "")))
-    (let (entries
-          (index 0))
-      (dolist (example examples)
-        (push (list (list 'example index)
-                    (vector (or (plist-get example :title) "")
-                            (or (plist-get example :command) "")))
+  "Convert EXAMPLES into single-column tabulated-list entries.
+Emit each example text followed by its command, indented by three spaces."
+  (let (entries
+        (index 0))
+    (dolist (example examples)
+      (let ((title (or (plist-get example :title) ""))
+            (command (or (plist-get example :command) "")))
+        (unless (string-empty-p title)
+          (push (list (list 'example index)
+                      (vector title))
+                entries))
+        (push (list (list 'command index)
+                    (vector (concat "   " command)))
               entries)
-        (cl-incf index))
-      (nreverse entries))))
+        (cl-incf index)))
+    (nreverse entries)))
 
 
 (defun azure-browser--render-command-details ()
@@ -570,8 +573,7 @@ Emit a heading row for each non-empty section followed by its arguments."
      azure-browser--commands-buffer
      'examples
      (vector
-      (list "Example" 30 t)
-      (list "Command" 70 nil))
+      (list "Example" 70 nil))
      (azure-browser--example-entries examples))))
 
 
