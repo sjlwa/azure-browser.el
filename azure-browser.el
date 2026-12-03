@@ -599,13 +599,20 @@ Currently only `command' is used.")
 
 (defun azure-browser--argument-entries (sections)
   "Convert argument SECTIONS into tabulated-list entries.
-Emit a heading row for each non-empty section followed by its arguments."
+Emit a heading row for each non-empty section followed by its arguments,
+with a blank row between sections."
   (let (entries
-        (index 0))
+        (index 0)
+        (first t))
     (dolist (section sections)
       (let ((heading (or (plist-get section :section) ""))
             (items (plist-get section :entries)))
         (when items
+          (unless first
+            (push (list (list 'argument-spacer index)
+                        (vector "" ""))
+                  entries))
+          (setq first nil)
           (push (list (list 'section index)
                       (vector heading ""))
                 entries)
@@ -625,10 +632,17 @@ Emit a heading row for each non-empty section followed by its arguments."
 
 (defun azure-browser--example-entries (examples)
   "Convert EXAMPLES into single-column tabulated-list entries.
-Emit each example text followed by its command, indented by three spaces."
+Emit each example text followed by its command, indented by three spaces,
+with a blank row between examples."
   (let (entries
-        (index 0))
+        (index 0)
+        (first t))
     (dolist (example examples)
+      (unless first
+        (push (list (list 'example-spacer index)
+                    (vector ""))
+              entries))
+      (setq first nil)
       (let ((title (or (plist-get example :title) ""))
             (command (or (plist-get example :command) "")))
         (unless (string-empty-p title)
@@ -868,9 +882,13 @@ Emit each example text followed by its command, indented by three spaces."
 
       ('arguments
        (let ((id (tabulated-list-get-id)))
-         (if (eq (car-safe id) 'argument)
-             (azure-browser--builder-select-reference (nth 2 id))
-           (message "No action for section heading"))))
+         (cond
+          ((eq (car-safe id) 'argument)
+           (azure-browser--builder-select-reference (nth 2 id)))
+          ((eq (car-safe id) 'section)
+           (message "No action for section heading"))
+          (t
+           (message "No action for this row")))))
 
       ('examples
        (message "No action for examples"))

@@ -577,6 +577,7 @@ Examples
                    '(((section 0) ["Arguments" ""])
                      ((argument 1 "--name") ["   --name [Required]" "Name."])
                      ((argument 2 "--count") ["   --count" "Count."])
+                     ((argument-spacer 3) ["" ""])
                      ((section 3) ["Global Arguments" ""])
                      ((argument 4 "--output") ["   --output" "Output."]))))))
 
@@ -600,6 +601,7 @@ Examples
                     (:title "T2" :command "C2")))
                  '(((example 0) ["T1"])
                    ((command 0) ["   C1"])
+                   ((example-spacer 1) [""])
                    ((example 1) ["T2"])
                    ((command 1) ["   C2"]))))
   (should-not (azure-browser--example-entries nil))
@@ -807,6 +809,22 @@ Examples
                (lambda (primary) (setq selected primary))))
       (azure-browser-select)
       (should (equal selected "--image")))))
+
+(ert-deftest azure-browser-test-select-spacer ()
+  "RET on a spacer row is a no-op with a message."
+  (let ((azure-browser--level 'arguments)
+        (called nil)
+        message-text)
+    (cl-letf (((symbol-function 'tabulated-list-get-id)
+               (lambda () '(argument-spacer 3)))
+              ((symbol-function 'azure-browser--builder-select-reference)
+               (lambda (_primary) (setq called t)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (setq message-text (apply #'format fmt args)))))
+      (azure-browser-select)
+      (should-not called)
+      (should (equal message-text "No action for this row")))))
 
 (ert-deftest azure-browser-test-remove-argument ()
   "d removes optional builder arguments but not required ones."
