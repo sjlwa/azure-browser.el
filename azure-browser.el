@@ -521,6 +521,7 @@ Currently only `command' is used.")
 (defconst azure-browser--subgroups-buffer "*Azure Subgroups*")
 (defconst azure-browser--commands-buffer "*Azure Commands*")
 (defconst azure-browser--help-buffer "*Azure Help*")
+(defconst azure-browser--output-buffer "*Azure Output*")
 
 (defvar-local azure-browser--level nil
   "Type of entries displayed in this browser buffer.")
@@ -542,6 +543,7 @@ Currently only `command' is used.")
     (define-key map (kbd "C-<backspace>") #'azure-browser-back)
     (define-key map (kbd "C-c C-b") #'azure-browser-back)
     (define-key map (kbd "C-c C-r") #'azure-browser-reset)
+    (define-key map (kbd "C-c C-c") #'azure-browser-execute-command)
     map)
   "Keymap for `azure-browser-mode'.")
 
@@ -922,6 +924,33 @@ with a blank row between examples."
       (_
        (user-error "Unknown browser buffer")))))
 
+
+(defun azure-browser-execute-command ()
+  "Execute the current command.
+In the builder, use the command under construction.  In navigation,
+use the current Azure context.  Show combined stdout and stderr in
+`azure-browser--output-buffer'."
+  (interactive)
+  (let* ((command (azure-browser--builder-command-string))
+         (buffer (get-buffer-create azure-browser--output-buffer))
+         (status nil))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "Command: %s\n\n" command))
+        (setq status
+              (condition-case err
+                  (call-process "sh" nil t nil "-c"
+                                (concat command " 2>&1"))
+                (error
+                 (insert (format "Error: %s\n" (error-message-string err)))
+                 nil)))
+        (insert (format "\n\nExit status: %s\n" (or status "error")))
+        (goto-char (point-min)))
+      (setq buffer-read-only t))
+    (pop-to-buffer buffer)
+    (message "Executed: %s (status %s)" command (or status "error"))
+    status))
 
 (defun azure-browser-show-help (command)
   "Display help for COMMAND in the current Azure context."

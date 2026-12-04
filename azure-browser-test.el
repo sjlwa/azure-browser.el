@@ -982,6 +982,91 @@ Examples
     (should (equal copied "az vm create --name my-vm"))
     (should (equal message-text "az vm create --name my-vm"))))
 
+(ert-deftest azure-browser-test-execute-command ()
+  "Execute the built command and show output in the output buffer."
+  (azure-test--with-killed-buffers (list azure-browser--output-buffer)
+    (let* ((required '(:name "--name -n" :tags ("Required")
+                       :description "Name."))
+           (azure--browser-command-details '(:full-name "az vm create"))
+           (azure--browser-builder-arguments (list required))
+           (azure--browser-builder-values '(("--name" . "my-vm")))
+           (azure-browser--level 'builder)
+           (call-args nil))
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (program &optional _infile _destination _display
+                                  &rest args)
+                   (setq call-args (cons program args))
+                   (insert "fake output\n")
+                   0))
+                ((symbol-function 'pop-to-buffer) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (should (eq (azure-browser-execute-command) 0))
+        (should (equal call-args
+                       '("sh" "-c" "az vm create --name my-vm 2>&1")))
+        (with-current-buffer azure-browser--output-buffer
+          (should (string-match-p
+                   "Command: az vm create --name my-vm" (buffer-string)))
+          (should (string-match-p "fake output" (buffer-string)))
+          (should (string-match-p "Exit status: 0" (buffer-string))))))))
+
+(ert-deftest azure-browser-test-execute-command-failure ()
+  "Show command errors and non-zero exit status."
+  (azure-test--with-killed-buffers (list azure-browser--output-buffer)
+    (let ((azure-browser--level 'builder)
+          (azure--browser-command-details '(:full-name "az vm create"))
+          (azure--browser-builder-arguments nil)
+          (azure--browser-builder-values nil))
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (&rest _)
+                   (insert "boom\n")
+                   1))
+                ((symbol-function 'pop-to-buffer) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (should (eq (azure-browser-execute-command) 1))
+        (with-current-buffer azure-browser--output-buffer
+          (should (string-match-p "boom" (buffer-string)))
+          (should (string-match-p "Exit status: 1" (buffer-string))))))))
+
+(ert-deftest azure-browser-test-execute-command-from-detail-buffer ()
+  "Execute the built command from the arguments or examples buffers."
+  (azure-test--with-killed-buffers (list azure-browser--output-buffer)
+    (let* ((required '(:name "--name -n" :tags ("Required")
+                       :description "Name."))
+           (azure--browser-command-details '(:full-name "az vm create"))
+           (azure--browser-builder-arguments (list required))
+           (azure--browser-builder-values '(("--name" . "my-vm")))
+           (azure-browser--level 'arguments)
+           (call-args nil))
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (program &optional _infile _destination _display
+                                  &rest args)
+                   (setq call-args (cons program args))
+                   0))
+                ((symbol-function 'pop-to-buffer) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (should (eq (azure-browser-execute-command) 0))
+        (should (equal call-args
+                       '("sh" "-c" "az vm create --name my-vm 2>&1")))))))
+
+(ert-deftest azure-browser-test-execute-command-in-navigation ()
+  "Execute the current Azure context outside the builder."
+  (azure-test--with-killed-buffers (list azure-browser--output-buffer)
+    (let ((azure-browser--level 'commands)
+          (azure--browser-path '("vm"))
+          (azure--browser-command-details nil)
+          (azure--browser-builder-arguments nil)
+          (azure--browser-builder-values nil)
+          (call-args nil))
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (program &optional _infile _destination _display
+                                  &rest args)
+                   (setq call-args (cons program args))
+                   0))
+                ((symbol-function 'pop-to-buffer) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (should (eq (azure-browser-execute-command) 0))
+        (should (equal call-args '("sh" "-c" "az vm 2>&1")))))))
+
 (ert-deftest azure-browser-test-refresh-dispatches-by-mode ()
   "Refresh chooses navigation or details rendering."
   (let ((azure--browser-selection-type 'command)
@@ -1217,6 +1302,8 @@ Examples
               #'azure-browser-raw-help))
   (should (eq (lookup-key azure-browser-mode-map (kbd "c"))
               #'azure-browser-copy-command))
+  (should (eq (lookup-key azure-browser-mode-map (kbd "C-c C-c"))
+              #'azure-browser-execute-command))
   (should (eq (lookup-key azure-browser-mode-map (kbd "d"))
               #'azure-browser-remove-argument))
   (should (eq (lookup-key azure-browser-mode-map (kbd "q"))
